@@ -1496,7 +1496,7 @@ pub fn handleConnection(
     }
     const lm = (try holdModel(allocator, stream, scheduler, requested_model_id, status_read)) orelse return;
     defer if (status_read) scheduler.releaseStatus(lm) else scheduler.release(lm);
-    stream.served_model = if (lm.config) |cfg| request_policy.servedModelId(lm, cfg) else if (lm.id.len > 0) lm.id else null;
+    stream.served_model = if (lm.config) |cfg| stream.variant_id orelse request_policy.servedModelId(lm, cfg) else if (lm.id.len > 0) lm.id else null;
     defer stream.served_model = null;
 
     const text_gen_reject: ?[]const u8 = textGenRejectReason(textGenTargetOf(lm));
@@ -1572,6 +1572,15 @@ fn liveSessions(registry: *ModelRegistry, buf: *[2 * instr.MAX_SESSIONS]instr.Se
 /// A request's `model` routed (`routeRequestModel`): a registered id, "" for the default; null once the 404 is sent.
 fn routeModel(allocator: std.mem.Allocator, stream: *http_conn.Conn, registry: *ModelRegistry, requested: []const u8) !?[]const u8 {
     const home: ?[]const u8 = if (std.c.getenv("HOME")) |h| std.mem.span(h) else null;
+    stream.variant_id = null;
+    if (std.mem.endsWith(u8, requested, ModelRegistry.base_suffix)) {
+        registry.mutex.lockUncancelable(stream.io);
+        defer registry.mutex.unlock(stream.io);
+        if (registry.baseParentLocked(requested)) |parent| {
+            stream.variant_id = requested;
+            return parent.id;
+        }
+    }
     switch (http_conn.routeRequestModel(registry, requested, home)) {
         .entry => |id| return id,
         .default => return "",

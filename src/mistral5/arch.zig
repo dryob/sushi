@@ -152,6 +152,7 @@ pub fn parseConfig(config: *Config, _: std.json.ObjectMap, obj: std.json.ObjectM
             return error.Mistral5UnsupportedMtp;
     }
     config.mistral5 = c;
+    config.has_base_variant = c.base_projection_bytes != 0;
     if (bill.isPair1(&c) and !c.hybridProbe()) {
         config.expert_layout = .pair1_w12;
         config.expert_tile_order = .pair_major;

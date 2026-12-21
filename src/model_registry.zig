@@ -2220,6 +2220,16 @@ pub const ModelRegistry = struct {
         return self.entries.get(e.id) == e;
     }
 
+    /// A variant is not a second resident or an independently unloadable model.
+    pub const base_suffix = "-base";
+
+    pub fn baseParentLocked(self: *ModelRegistry, id: []const u8) ?*LoadedModel {
+        if (!std.mem.endsWith(u8, id, base_suffix) or self.entries.contains(id)) return null;
+        const parent = self.peekLocked(id[0 .. id.len - base_suffix.len]) orelse return null;
+        if (parent.state != .ready or parent.config == null or !parent.config.?.has_base_variant) return null;
+        return parent;
+    }
+
     pub fn peekLocked(self: *ModelRegistry, id: []const u8) ?*LoadedModel {
         return self.entries.get(id);
     }

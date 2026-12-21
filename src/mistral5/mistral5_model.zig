@@ -82,6 +82,7 @@ fn restoreRow(comptime rank: usize, dst: Arr, seq: Arr, checkpoint: usize) !void
 }
 
 pub const Request = struct {
+    base_variant: bool = false,
     spec: state.Spec = .{},
     dim: u32 = 3072,
     cache: state.Cache = .{},
@@ -356,6 +357,7 @@ pub const Model = struct {
     config: config.Config,
     storage: trunk.Weights,
     weights: schema.ModelWeights,
+    base_weights: ?schema.ModelWeights = null,
     stream: ?*stream_mod.StreamEngine = null,
     kv_offload: ?*offload.Runtime = null,
     s: api.Stream,
@@ -393,6 +395,11 @@ pub const Model = struct {
         try remaining.map.ensureTotalCapacity(@intCast(vision_keys.items.len));
         var bound = try schema.ModelWeights.initOpt(a, &c, w, cfg.has_vision, streaming);
         errdefer bound.deinit(a);
+        var base_weights: ?schema.ModelWeights = if (c.base_projection_bytes != 0)
+            try schema.ModelWeights.baseView(a, &c, w, cfg.has_vision, streaming)
+        else
+            null;
+        errdefer if (base_weights) |*v| v.deinit(a);
         const expert_stream: ?*stream_mod.StreamEngine = if (streaming) blk: {
             const dir = cfg.expert_source_dir orelse return error.MissingExpertSourceDir;
             const slots = if (cfg.expert_cache_slots > 0) cfg.expert_cache_slots else 2;
@@ -457,6 +464,7 @@ pub const Model = struct {
             .config = c,
             .storage = storage,
             .weights = bound,
+            .base_weights = base_weights,
             .stream = expert_stream,
             .kv_offload = kv_off,
             .s = s,
@@ -478,6 +486,7 @@ pub const Model = struct {
         self.own.deinit();
         if (self.kv_offload) |rt| rt.destroy();
         if (self.stream) |st| st.deinit();
+        if (self.base_weights) |*v| v.deinit(self.allocator);
         self.weights.deinit(self.allocator);
         self.storage.deinit();
         self.allocator.destroy(self);

@@ -221,6 +221,12 @@ Index: [AGENTS.md](../AGENTS.md#docs-index). Related: [server-tool-calling](serv
   audio encoder, more than 1024 images a 400 with both counts, an encode failure a 500 (Anthropic: `api_error`).
   Stored Responses history keeps text only.
 
+## Mistral 5 projection variants
+
+A dual pack exposes `<id>` and `<id>-base` when ready. Use the `model` field or the corresponding Gemini model path. Both IDs use one resident, one capacity pool, shared vision and MTP weights, and separate request state. A registered ID takes precedence over a generated suffix. Load or unload the parent, not the variant. Use `--max-concurrent 2` for two simultaneous requests. A mixed forward runs contiguous groups of the same variant separately and rejoins their hidden rows in request order.
+
+The pack's `params.json` declares `base_projection_bytes`, the total payload bytes in `base/consolidated.safetensors.index.json` and its indexed sidecar. The sidecar contains the original names of the differing FAST6-G1 trunk output weights and scales only. Missing entries use the parent weights. Do not reuse a cache directory across different sidecar revisions. Ordinary packs have no declaration or extra ID.
+
 <a id="during-the-load"></a>
 ## During the launch model's load
 

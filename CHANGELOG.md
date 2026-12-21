@@ -4,6 +4,10 @@ sushi began as a fork of [mlx-serve](https://github.com/ddalcu/mlx-serve) and wa
 mlx-serve commit `ef5e667` (two commits after mlx-serve v26.9.4). This file covers sushi's own changes since then;
 earlier history is mlx-serve's, in that project's changelog.
 
+## Local changes
+
+- Mistral 5 dual packs serve primary and `-base` projection variants from one resident with separate prefix and generation state.
+
 ## v1.11.1 — Mistral 5 STQ (Nano 32 GB & Flash 128 GB), M1–M5 Speedups & Universal Bento Tuner (2026-12-19)
 
 - **Mistral 5 STQ packs (`NemoChonk-Nano 2bpw` & `NemoChonk-Flash 2.4bpw`) + Cooler streaming**: Adds one-command `sushi pull` / `sushi list` / WebUI catalog registration for `nemochonk-nano:2bpw` (`26.99 GiB`, `32 GB+` Macs — 100% resident on 48 GB Macs, 36 GB with `--no-vision`, 32 GB via Cooler SSD streaming) and `nemochonk-flash:2.4bpw` (`111.77 GiB`, `128 GB+` Macs — `~39 tok/s` streamed on 128 GB Macs, 100% resident on 192 GB / 256 GB Macs), backed by asymmetric `PAIR1` STQ MoE kernels, `FAST6-G1` embeddings/`lm_head`, Cooler-native SSD expert streaming for `PAIR1` packs, and Cooler-native SSD KV offload (`--kv-offload on`) with resident-expert priority.

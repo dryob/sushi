@@ -66,6 +66,9 @@ pub fn weights(io: std.Io, allocator: Allocator, model_dir: []const u8, config: 
     var src = try open(io, allocator, model_dir);
     defer src.deinit();
     var plan = try store.Plan.initWithOptions(&src, &c, load_vision, isStreamingActive(config));
+    var extra = try addBase(io, allocator, model_dir, &c, &plan);
+    defer if (extra) |*e| e.deinit();
+    if (extra) |*e| @import("../log.zig").info("[mistral5] base variant: {d} arrays, {d} bytes, shared trunk\n", .{ e.entries.count(), c.base_projection_bytes });
     return try plan.load(allocator);
 }
 
@@ -73,8 +76,20 @@ pub fn residentLoadBytes(io: std.Io, allocator: Allocator, model_dir: []const u8
     const c = try selected(config, mtp_on);
     var src = try open(io, allocator, model_dir);
     defer src.deinit();
-    const plan = try store.Plan.initWithOptions(&src, &c, load_vision, isStreamingActive(config));
+    var plan = try store.Plan.initWithOptions(&src, &c, load_vision, isStreamingActive(config));
+    var extra = try addBase(io, allocator, model_dir, &c, &plan);
+    defer if (extra) |*e| e.deinit();
     return (try plan.residentBytes()) +| weight_bill.draftTableBytes(&c);
+}
+
+fn addBase(io: std.Io, allocator: Allocator, model_dir: []const u8, c: *const Config, plan: *store.Plan) !?store.Source {
+    if (c.base_projection_bytes == 0) return null;
+    const dir = try std.fs.path.join(allocator, &.{ model_dir, "base" });
+    defer allocator.free(dir);
+    var extra = try open(io, allocator, dir);
+    errdefer extra.deinit();
+    try plan.addBase(&extra, c.base_projection_bytes);
+    return extra;
 }
 
 const weight_bill = @import("mistral5_bill.zig");
@@ -135,7 +150,7 @@ const ArenaBill = struct {
         const text = mapped(sizes[0..end[i]]);
         const total = mapped(sizes);
         return .{
-            .trunk = trunk,
+            .trunk = trunk +| c.base_projection_bytes,
             .mtp = text - trunk + weight_bill.draftTableBytes(&c),
             .vision = total - text,
             .resident_experts = if (streamed) .{
@@ -163,7 +178,7 @@ pub fn catalogResidentSplit(
         var bill = ArenaBill{ .a = arena.allocator(), .catalog = catalog };
         return try bill.split(c, streamed, want_vision, mtp_on);
     }
-    var trunk: u64 = 0;
+    var trunk: u64 = c.base_projection_bytes;
     var mtp: u64 = 0;
     var vision: u64 = 0;
     for (catalog.tensors) |*entry| {

@@ -152,7 +152,7 @@ pub fn handleCompletions(
     defer stop_sequences.deinit(allocator);
     try req.stops(allocator, &stop_sequences);
 
-    const model_name_raw = request_policy.servedModelId(lm, config);
+    const model_name_raw = stream.variant_id orelse request_policy.servedModelId(lm, config);
     const prev_served_model = stream.served_model;
     stream.served_model = model_name_raw;
     defer stream.served_model = prev_served_model;
