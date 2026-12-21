@@ -226,7 +226,7 @@ pub fn renderMeta(a: std.mem.Allocator, out: *std.ArrayList(u8), e: IndexEntry, 
             e.kv_len,
             e.tokens.len,
             e.has_tools,
-            @tagName(e.quant.scheme),
+            schemeName(e.quant),
             e.quant.bits,
             e.quant.group_size,
             chunk_tokens,
@@ -323,7 +323,7 @@ fn parseSegs(obj: std.json.ObjectMap) ?SegsMeta {
 
 pub fn writeSpecMetaJson(a: std.mem.Allocator, w: *std.ArrayList(u8), name: []const u8, sm: SpecMeta) !void {
     try w.print(a, ",\"{s}\":{{\"base\":{d},\"step\":{d},\"layers\":{d},\"scheme\":\"{s}\",\"bits\":{d},\"group_size\":{d}", .{
-        name, sm.base, sm.step, sm.layers, @tagName(sm.quant.scheme), sm.quant.bits, sm.quant.group_size,
+        name, sm.base, sm.step, sm.layers, schemeName(sm.quant), sm.quant.bits, sm.quant.group_size,
     });
     if (sm.head) |h| {
         try w.print(a, ",\"head\":{{\"pos_base\":{d},\"ratio\":{d},\"pooled\":{s},\"rows\":{d}", .{
@@ -366,17 +366,7 @@ fn jsonInt(comptime T: type, obj: std.json.ObjectMap, key: []const u8) ?T {
 fn manifestQuant(obj: std.json.ObjectMap) ?kv_quant.KVQuantConfig {
     const scheme_v = obj.get("scheme") orelse return null;
     if (scheme_v != .string) return null;
-    const scheme = std.meta.stringToEnum(kv_quant.Scheme, scheme_v.string) orelse return null;
-    // A dense entry may still name a width: a latent-row layout keys its kv8 and kv6 rows so.
-    if (scheme == .off) return .{ .scheme = .off, .bits = jsonInt(u8, obj, "bits") orelse 0, .group_size = jsonInt(u32, obj, "group_size") orelse 0 };
-    if (scheme != .affine) return null;
-    const bits = jsonInt(u8, obj, "bits") orelse return null;
-    if (!kv_quant.KVQuantConfig.supportedBits(bits)) return null;
-    const gs = jsonInt(u32, obj, "group_size") orelse return null;
-    if (gs == 0) return null;
-    var q = kv_quant.KVQuantConfig.affine(bits);
-    q.group_size = gs;
-    return q;
+    return quantFromParts(scheme_v.string, jsonInt(u8, obj, "bits"), jsonInt(u32, obj, "group_size"));
 }
 
 pub fn parseSpecMeta(obj: std.json.ObjectMap, key: []const u8) ?SpecMeta {
@@ -710,10 +700,18 @@ fn tokenInt(comptime T: type, tok: std.json.Token) ?T {
     return std.math.cast(T, i);
 }
 
+// Older engines must not recognize a base checkpoint as a primary one.
+fn schemeName(q: kv_quant.KVQuantConfig) []const u8 {
+    if (!q.base_variant) return @tagName(q.scheme);
+    return if (q.scheme == .off) "base:off" else "base:affine";
+}
+
 fn quantFromParts(scheme_raw: ?[]const u8, bits_opt: ?u8, gs_opt: ?u32) ?kv_quant.KVQuantConfig {
-    const s = scheme_raw orelse return null;
+    const raw = scheme_raw orelse return null;
+    const base_variant = std.mem.startsWith(u8, raw, "base:");
+    const s = if (base_variant) raw["base:".len..] else raw;
     const scheme = std.meta.stringToEnum(kv_quant.Scheme, s) orelse return null;
-    if (scheme == .off) return .{ .scheme = .off, .bits = bits_opt orelse 0, .group_size = gs_opt orelse 0 };
+    if (scheme == .off) return .{ .base_variant = base_variant, .scheme = .off, .bits = bits_opt orelse 0, .group_size = gs_opt orelse 0 };
     if (scheme != .affine) return null;
     const bits = bits_opt orelse return null;
     if (!kv_quant.KVQuantConfig.supportedBits(bits)) return null;
@@ -721,6 +719,7 @@ fn quantFromParts(scheme_raw: ?[]const u8, bits_opt: ?u8, gs_opt: ?u32) ?kv_quan
     if (gs == 0) return null;
     var q = kv_quant.KVQuantConfig.affine(bits);
     q.group_size = gs;
+    q.base_variant = base_variant;
     return q;
 }
 

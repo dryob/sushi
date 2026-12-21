@@ -155,6 +155,7 @@ pub fn build(b: *std.Build) void {
     metallib_step.dependOn(&install_manifest.step);
 
     b.installArtifact(exe);
+    b.step("server-only", "Install server executable alone").dependOn(&b.addInstallArtifact(exe, .{}).step);
     b.installArtifact(addSushibar(b, target, optimize, strip, macos_sdk_frameworks));
 
     // mlx-serve's engine table (`src/engine_dylib.zig`): the serve path of `sushi`, linking no MLX.

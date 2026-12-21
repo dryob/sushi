@@ -1045,7 +1045,7 @@ fn recordLiveSession(sch: *Scheduler, s: *const Slot, phase: metrics_mod.Session
     // A continuation shows as the reply it carries on: its id, tokens, cap and age.
     const head = s.continuation_of;
     const generated = s.completion_tokens + if (head) |h| h.completion_tokens else 0;
-    var session = metrics_mod.Session.init(s.model.id, phase, prompt + s.completion_tokens, s.cached_tokens, generated, state_bytes);
+    var session = metrics_mod.Session.init(s.servedId(), phase, prompt + s.completion_tokens, s.cached_tokens, generated, state_bytes);
     // sushi extensions over the upstream row: the stable submit sequence, the
     // request's own output cap, and its age — measured from the immutable
     // arrival anchor `Slot.init` stamped, re-derived at every publish so a

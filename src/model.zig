@@ -327,6 +327,7 @@ pub const AffinePrefillProfile = struct {
 };
 
 pub const ModelConfig = struct {
+    has_base_variant: bool = false,
     adaptive_tp: bool = false,
     config_sha256: ?[32]u8 = null,
     cache_identity: ?@import("cache_transfer.zig").Identity = null,

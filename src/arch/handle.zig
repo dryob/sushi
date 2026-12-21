@@ -1082,7 +1082,12 @@ pub fn requestAblated(request: anytype) bool {
     return false;
 }
 
-pub fn stamp(req: anytype, active: ?ablation.Active, session: [32]u8) void {
+pub fn stamp(req: anytype, active: ?ablation.Active, session: [32]u8, base_variant: bool) void {
+    if (comptime @hasField(@TypeOf(req.*), "member")) switch (req.member) {
+        inline else => |*r| if (comptime @hasField(@TypeOf(r.*), "base_variant")) {
+            r.base_variant = base_variant;
+        },
+    };
     if (comptime @hasField(@TypeOf(req.*), "member")) switch (req.member) {
         inline else => |*r| if (comptime @hasField(@TypeOf(r.*), "ablation")) {
             r.ablation = active;
