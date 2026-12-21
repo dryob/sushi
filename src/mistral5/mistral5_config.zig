@@ -138,6 +138,7 @@ pub const PackConfig = struct {
 };
 
 const Params = struct {
+    base_projection_bytes: u64 = 0,
     sushi_mistral5_pack: ?struct {
         format: []const u8,
         pack_version: u32,
@@ -257,6 +258,7 @@ fn applySharing(layout: Layout, sharing: []const u8) !void {
 }
 
 pub const Config = struct {
+    base_projection_bytes: u64 = 0,
     dim: u32,
     n_sublayers: u32,
     n_blocks: u32,
@@ -395,6 +397,7 @@ pub const Config = struct {
             .n_kv_heads = p.n_kv_heads,
             .norm_eps = p.norm_eps,
             .vocab_size = p.vocab_size,
+            .base_projection_bytes = p.base_projection_bytes,
             .max_pos = p.max_position_embeddings,
             .clamp_scale = p.squared_relu_tanh_clamp_scale,
             .unemb_fp32 = p.unemb_logits_in_fp32,

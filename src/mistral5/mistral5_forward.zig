@@ -306,6 +306,22 @@ pub fn forwardGroups(m: *model.Model, groups: []const Group, embeddings: Arr) !A
         total += g.rows;
     }
     try mlp.check(embeddings, .bfloat16, &.{ @intCast(total), @intCast(m.config.dim) });
+    // Preserve row order and request-local GDP/MTP cursors. Uniform batches take
+    // the original fast path; only mixed groups need separate trunk calls.
+    for (groups[1..], 1..) |g, i| {
+        if (g.req.base_variant == groups[0].req.base_variant) continue;
+        var split: usize = 0;
+        for (groups[0..i]) |prev| split += prev.rows;
+        const left = try model.rows(embeddings, 0, split);
+        defer api.free(left);
+        const right = try model.rows(embeddings, split, total);
+        defer api.free(right);
+        const first = try run(m, groups[0].req, groups[0..i], left, null);
+        defer api.free(first);
+        const rest = try forwardGroups(m, groups[i..], right);
+        defer api.free(rest);
+        return api.concat(&.{ first, rest }, 0);
+    }
     return run(m, groups[0].req, groups, embeddings, null);
 }
 
@@ -325,7 +341,8 @@ fn run(m: *model.Model, r: *model.Request, groups: ?[]const Group, embeddings: A
     defer if (pending) |*p| p.deinit();
     var gdp_idx: usize = 0;
     var dsa_idx: usize = 0;
-    for (m.config.layerSlice(), m.weights.blocks) |spec, *weights| {
+    const blocks = if (r.base_variant) (m.base_weights orelse return error.MissingBaseProjections).blocks else m.weights.blocks;
+    for (m.config.layerSlice(), blocks) |spec, *weights| {
         var o: Ops = .{ .s = m.s };
         defer o.deinit();
         const cursor = if (spec.mixer == .gdp) &gdp_idx else &dsa_idx;

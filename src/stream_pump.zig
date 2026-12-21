@@ -187,6 +187,7 @@ pub fn submitSurfaceSlot(
         .vision_key = if (job.media_chain.len > 0) prefix_cache_mod.chainKey(job.media_chain) else 0,
         .media_chain = job.media_chain,
         .session_tag = if (stream) |c| c.session_tag else @splat(0),
+        .base_variant = if (stream) |c| c.variant_id != null else false,
         .ablation = if (stream) |c| c.ablation else null,
         .cache_key = job.cache_key,
         .kv_quant_config = job.kv_quant_override,

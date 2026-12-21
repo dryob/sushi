@@ -4,6 +4,10 @@ sushi began as a fork of [mlx-serve](https://github.com/ddalcu/mlx-serve) and wa
 mlx-serve commit `ef5e667` (two commits after mlx-serve v26.9.4). This file covers sushi's own changes since then;
 earlier history is mlx-serve's, in that project's changelog.
 
+## Local changes
+
+- Mistral 5 dual packs serve primary and `-base` projection variants from one resident with separate prefix and generation state.
+
 ## v1.11.2 — Adaptive Expert Streaming, Composable Budgets, PAIR1 Roofline & Sushi 2.0 Deprecations (2026-12-21)
 
 ![Sushi v1.11.2 Expert Streaming WebUI](https://raw.githubusercontent.com/beamivalice/sushi/main/docs/assets/webui-expert-streaming.png)

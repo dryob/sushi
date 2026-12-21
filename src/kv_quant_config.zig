@@ -17,6 +17,9 @@ pub const Scheme = enum { off, affine };
 /// Configuration for the cache's storage backend. Stored on `KVCache.config`
 /// and switched on at every read/write boundary.
 pub const KVQuantConfig = struct {
+    /// Part of cache identity, not a quantizer setting. Disk and RAM donors
+    /// compare this entire descriptor before sharing rows or checkpoints.
+    base_variant: bool = false,
     scheme: Scheme,
     /// Affine: 4, 6 or 8. Ignored when `scheme == .off`.
     bits: u8,

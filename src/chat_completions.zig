@@ -157,7 +157,7 @@ pub fn handleChatCompletions(
     try req.stops(allocator, &stop_sequences);
 
     // Always report the pack that actually serves this request (never echo an alias or raw path).
-    const model_name_raw = request_policy.servedModelId(lm, config);
+    const model_name_raw = stream.variant_id orelse request_policy.servedModelId(lm, config);
     const prev_served_model = stream.served_model;
     stream.served_model = model_name_raw;
     defer stream.served_model = prev_served_model;

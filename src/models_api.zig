@@ -990,7 +990,15 @@ pub fn handleModels(allocator: std.mem.Allocator, stream: *Conn) !void {
         for (ordered.items) |entry| {
             const snap = try ModelRowSnapshot.capture(arena, entry);
             if (snap == .stub) has_stub = true;
-            snaps.appendAssumeCapacity(snap);
+            try snaps.append(arena, snap);
+            if (snap == .ready and entry.config.?.has_base_variant) {
+                const id = try std.mem.concat(arena, u8, &.{ entry.id, @import("model_registry.zig").ModelRegistry.base_suffix });
+                if (registry.baseParentLocked(id) != null) {
+                    var alt = snap;
+                    alt.ready.model_id = id;
+                    try snaps.append(arena, alt);
+                }
+            }
         }
     }
 
@@ -1037,7 +1045,15 @@ pub fn handleModelGet(allocator: std.mem.Allocator, stream: *Conn, raw_id: []con
     {
         registry.mutex.lockUncancelable(stream.io);
         defer registry.mutex.unlock(stream.io);
-        if (registry.peekLocked(id)) |entry| snap_opt = try ModelRowSnapshot.capture(snap_arena.allocator(), entry);
+        if (registry.peekLocked(id)) |entry| {
+            snap_opt = try ModelRowSnapshot.capture(snap_arena.allocator(), entry);
+        } else if (registry.baseParentLocked(id)) |parent| {
+            var alt = try ModelRowSnapshot.capture(snap_arena.allocator(), parent);
+            if (alt == .ready) {
+                alt.ready.model_id = id;
+                snap_opt = alt;
+            }
+        }
     }
     if (snap_opt) |*snap| {
         var path_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -2046,7 +2062,7 @@ pub fn handleProps(allocator: std.mem.Allocator, stream: *Conn, lm: *LoadedModel
     const extra_json = try std.fmt.allocPrint(allocator, "{s}{s}{s}{s}{s}{s}{s},\"pack_revision\":{s}", .{ transfer_json, ngram_json, batching_json, settings_json, update_json, fallbacks_json, fast_model_json, revision_json });
     defer allocator.free(extra_json);
 
-    const body = try renderPropsBody(allocator, config, request_policy.servedModelId(lm, config), ctx_str, active_mem, peak_mem, available_mem, safe_ctx, cache_mem, processKvCacheBytes(), process, memory.json, extra_json);
+    const body = try renderPropsBody(allocator, config, stream.variant_id orelse request_policy.servedModelId(lm, config), ctx_str, active_mem, peak_mem, available_mem, safe_ctx, cache_mem, processKvCacheBytes(), process, memory.json, extra_json);
     defer allocator.free(body);
     try http_conn.sendResponse(stream, "200 OK", "application/json", body);
 }

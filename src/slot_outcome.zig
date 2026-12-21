@@ -238,7 +238,7 @@ const OutcomeView = struct {
         return .{
             .io = slot.io,
             .request_id = slot.request_id,
-            .model_id = slot.model.id,
+            .model_id = slot.servedId(),
             .finished = slot.finished,
             .error_code = slot.error_code,
             .finish_reason = slot.finish_reason,

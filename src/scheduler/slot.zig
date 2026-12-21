@@ -586,6 +586,7 @@ pub const SubmitParams = struct {
     media_chain: []const prefix_policy.MediaSpan = &.{},
     /// Workload key for hot-cache eviction (0 = anonymous).
     session_tag: [32]u8 = @splat(0),
+    base_variant: bool = false,
     ablation: ?@import("../arch/handle.zig").ablation.Active = null,
     cache_key: u64 = 0,
     /// Client supplied token ids directly: never respelled by `respellPrompt`.
@@ -656,6 +657,7 @@ pub const Slot = struct {
     model: *LoadedModel,
     /// Monotonic submit sequence stamped under `queue_mu`; immutable after assignment.
     request_id: u64 = 0,
+    variant_id: ?[]const u8 = null,
 
     // ── Per-slot model/KV/arch state (owned by the slot) ──
     cache: KVCache,
@@ -801,15 +803,21 @@ pub const Slot = struct {
         errdefer allocator.destroy(slot);
 
         var cache = try initCache(allocator, config, kv_quant_config);
+        cache.config.base_variant = params.base_variant;
         errdefer cache.deinit();
 
         const ssm_entries = try initSsmEntries(allocator, config);
         errdefer if (ssm_entries) |entries| freeSsmEntries(allocator, params.model, entries, false);
 
         var slot_request = try sched.initRequest(allocator, config);
-        if (slot_request) |*req| @import("../arch/handle.zig").stamp(req, params.ablation, params.session_tag);
+        if (slot_request) |*req| @import("../arch/handle.zig").stamp(req, params.ablation, params.session_tag, params.base_variant);
         errdefer if (slot_request) |*req| req.deinit();
 
+        const variant_id = if (params.base_variant)
+            try std.mem.concat(allocator, u8, &.{ params.model.id, model_registry_mod.ModelRegistry.base_suffix })
+        else
+            null;
+        errdefer if (variant_id) |id| allocator.free(id);
         const full_prompt_src = params.full_prompt orelse params.prompt_ids;
         const full_prompt_owned = try allocator.dupe(u32, full_prompt_src);
         errdefer allocator.free(full_prompt_owned);
@@ -828,6 +836,7 @@ pub const Slot = struct {
             .allocator = allocator,
             .io = io,
             .model = params.model,
+            .variant_id = variant_id,
             .cache = cache,
             .moe_seq_offset = 0,
             .ssm_entries = ssm_entries,
@@ -904,6 +913,10 @@ pub const Slot = struct {
         return slot;
     }
 
+    pub fn servedId(self: *const Self) []const u8 {
+        return self.variant_id orelse self.model.id;
+    }
+
     /// Free everything the slot owns. Safe only on the inference thread after `complete`
     /// has waited out all passes and queued the slot for cleanup.
     pub fn deinit(self: *Self) void {
@@ -921,6 +934,7 @@ pub const Slot = struct {
         self.allocator.free(self.full_prompt);
         self.allocator.free(self.media_chain);
         self.allocator.free(self.eos_token_ids);
+        if (self.variant_id) |id| self.allocator.free(id);
         if (self.error_code) |code| {
             if (code.ptr != static_error_name.ptr) self.allocator.free(code);
         }

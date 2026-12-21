@@ -105,6 +105,14 @@ pub const ModelWeights = struct {
         return describe(allocator, config, &reader, has_vision);
     }
 
+    pub fn baseView(allocator: std.mem.Allocator, config: *const Config, weights: *const Weights, has_vision: bool, stream_experts: bool) !ModelWeights {
+        var reader = Reader{ .weights = weights, .stream_experts = stream_experts, .base_variant = true };
+        var view = try describe(allocator, config, &reader, has_vision);
+        errdefer view.deinit(allocator);
+        if (reader.base_read_bytes != config.base_projection_bytes) return error.InvalidBaseProjections;
+        return view;
+    }
+
     pub fn deinit(self: *ModelWeights, allocator: std.mem.Allocator) void {
         allocator.free(self.blocks);
         self.* = undefined;
@@ -140,6 +148,8 @@ pub const Kind = enum {
 const Reader = struct {
     weights: *const Weights,
     stream_experts: bool = false,
+    base_variant: bool = false,
+    base_read_bytes: u64 = 0,
 
     pub fn skipTrunkExperts(self: *const Reader) bool {
         return self.stream_experts;
@@ -215,7 +225,17 @@ const Reader = struct {
     pub fn get(self: *Reader, prefix: []const u8, suffix: []const u8, shape: []const c_int, kind: Kind) !Arr {
         var buf: [192]u8 = undefined;
         const name = try std.fmt.bufPrint(&buf, "{s}{s}", .{ prefix, suffix });
-        const arr = self.weights.get(name) orelse {
+        const arr = blk: {
+            if (self.base_variant) {
+                var alt_buf: [200]u8 = undefined;
+                const alt = try std.fmt.bufPrint(&alt_buf, "base.{s}", .{name});
+                if (self.weights.get(alt)) |v| {
+                    self.base_read_bytes += try @import("mistral5_store.zig").outputBytes(shape, kind);
+                    break :blk v;
+                }
+            }
+            break :blk self.weights.get(name);
+        } orelse {
             if (!@import("builtin").is_test) @import("../log.zig").err("[mistral5] MissingWeight in Reader.get: {s}\n", .{name});
             return error.MissingWeight;
         };

@@ -1491,7 +1491,7 @@ pub fn PointPrefix(comptime Spec: type) type {
                 _ = has_tools;
                 const tokens = self.tokens.items;
                 if (self.epoch != r.epoch or tokens.len == 0 or prompt.len < 2) return null;
-                if (r.kv.scheme != want.scheme or r.kv.bits != want.bits or r.kv.group_size != want.group_size) return null;
+                if (!std.meta.eql(r.kv, want)) return null;
                 const limit = restoreLimit(sharedPrefixLen(tokens, prompt), null, prompt.len, media_cap);
                 if (self.version == r.version and r.pos > 0 and r.pos <= limit) return .{ .pos = r.pos, .point_idx = null };
                 const idx = bestPointAtOrBelow(self.points.items, limit) orelse return null;

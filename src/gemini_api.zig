@@ -294,7 +294,7 @@ pub fn handleGemini(
     if (!try prepareGeminiPrompt(allocator, stream, lm, parsed.object, action, &prompt)) return;
 
     const prev_served_model = stream.served_model;
-    stream.served_model = if (lm.config) |c| request_policy.servedModelId(lm, c) else if (lm.id.len > 0) lm.id else null;
+    stream.served_model = if (lm.config) |c| stream.variant_id orelse request_policy.servedModelId(lm, c) else if (lm.id.len > 0) lm.id else null;
     defer stream.served_model = prev_served_model;
 
     if (action == .count_tokens) {
@@ -316,7 +316,7 @@ pub fn handleGemini(
     const cache_key = request_parse.requestCacheKey(parsed.object);
     const spec_flags = request_ingress.resolveSpecFlags(config, lm, null, null, null);
     const req_id = request_admission.takeRequestId();
-    const model_name = request_policy.servedModelId(lm, config);
+    const model_name = stream.variant_id orelse request_policy.servedModelId(lm, config);
 
     var sampling = sampler.SamplingParams{
         .temperature = temperature,

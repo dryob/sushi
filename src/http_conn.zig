@@ -318,6 +318,7 @@ pub const Conn = struct {
     max_tokens_cut_len: u8 = 0,
     /// Served model id for this request (`X-Sushi-Model`), borrowed for the request lifetime.
     served_model: ?[]const u8 = null,
+    variant_id: ?[]const u8 = null,
 
     pub fn init(c: *Conn, stream: std.Io.net.Stream, io: std.Io) void {
         c.stream = stream;
@@ -347,6 +348,7 @@ pub const Conn = struct {
         c.effort_notice_json = null;
         c.max_tokens_cut_len = 0;
         c.served_model = null;
+        c.variant_id = null;
         c.heartbeat = .{ .last_write_ms = nowMsMonotonic(io) };
     }
 
