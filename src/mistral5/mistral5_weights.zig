@@ -105,6 +105,14 @@ pub const ModelWeights = struct {
         return describe(allocator, config, &reader, has_vision);
     }
 
+    pub fn overlayBlocks(allocator: std.mem.Allocator, config: *const Config, weights: *const Weights, stream_experts: bool) ![]const BlockW {
+        var reader = Reader{ .weights = weights, .stream_experts = stream_experts, .overlay = true };
+        var c = config.*;
+        c.mtp = null;
+        const bound = try describe(allocator, &c, &reader, false);
+        return bound.blocks;
+    }
+
     pub fn deinit(self: *ModelWeights, allocator: std.mem.Allocator) void {
         allocator.free(self.blocks);
         self.* = undefined;
@@ -140,6 +148,7 @@ pub const Kind = enum {
 const Reader = struct {
     weights: *const Weights,
     stream_experts: bool = false,
+    overlay: bool = false,
 
     pub fn skipTrunkExperts(self: *const Reader) bool {
         return self.stream_experts;
@@ -215,7 +224,13 @@ const Reader = struct {
     pub fn get(self: *Reader, prefix: []const u8, suffix: []const u8, shape: []const c_int, kind: Kind) !Arr {
         var buf: [192]u8 = undefined;
         const name = try std.fmt.bufPrint(&buf, "{s}{s}", .{ prefix, suffix });
-        const arr = self.weights.get(name) orelse {
+        const over = if (self.overlay) blk: {
+            const prefix_name = @import("mistral5_store.zig").overlay_prefix;
+            var over_buf: [192 + prefix_name.len]u8 = undefined;
+            const key = try std.fmt.bufPrint(&over_buf, "{s}{s}", .{ prefix_name, name });
+            break :blk self.weights.get(key);
+        } else null;
+        const arr = over orelse self.weights.get(name) orelse {
             if (!@import("builtin").is_test) @import("../log.zig").err("[mistral5] MissingWeight in Reader.get: {s}\n", .{name});
             return error.MissingWeight;
         };

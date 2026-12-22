@@ -1818,7 +1818,9 @@ pub fn Ops(comptime DiskTier: type) type {
             if ((kvp_bytes != 0 and kvp_bytes != info.kvp_bytes) or (kvi_bytes != 0 and kvi_bytes != info.kvi_bytes)) return error.KvpSizeMismatch;
             if (info.base_entry_id != 0) {
                 const bi = kvpEntryIdx(self, info.base_entry_id) orelse return error.KvpBaseMissing;
-                if (self.entries.items[bi].kvp_bytes == 0 or info.base_entry_id == entry_id) return error.KvpBaseMissing;
+                const base = &self.entries.items[bi];
+                if (base.kvp_bytes == 0 or info.base_entry_id == entry_id or
+                    !std.meta.eql(base.quant.weight_identity, self.entries.items[idx].quant.weight_identity)) return error.KvpBaseMissing;
             }
             var e = &self.entries.items[idx];
             self.kvp_live_bytes -|= e.kvp_bytes;
@@ -1882,7 +1884,10 @@ pub fn Ops(comptime DiskTier: type) type {
                     changed = false;
                     for (self.entries.items) |*e| {
                         if (e.kvp_bytes == 0 or e.kvp_base == 0) continue;
-                        const ok = if (kvpEntryIdx(self, e.kvp_base)) |bi| self.entries.items[bi].kvp_bytes != 0 else false;
+                        const ok = if (kvpEntryIdx(self, e.kvp_base)) |bi|
+                            self.entries.items[bi].kvp_bytes != 0 and std.meta.eql(e.quant.weight_identity, self.entries.items[bi].quant.weight_identity)
+                        else
+                            false;
                         if (!ok) {
                             log.info("  [disk-cache] e{d}: page sidecar chains on a missing e{d} — dropping it\n", .{ e.id, e.kvp_base });
                             e.kvp_bytes = 0;

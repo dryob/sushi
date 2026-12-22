@@ -192,12 +192,21 @@ pub fn shrinkOwned(comptime T: type, allocator: std.mem.Allocator, slice: *[]T, 
 }
 
 /// The newest manifest version this reader restores; an older one just carries none of the newer state.
-pub const META_VERSION_MAX: u64 = 13;
+pub const META_VERSION_MAX: u64 = 14;
+const weight_identity_version = 14;
+
+fn parseWeightIdentity(raw: []const u8) ?[32]u8 {
+    var out: [32]u8 = undefined;
+    if (raw.len != out.len * 2) return null;
+    _ = std.fmt.hexToBytes(&out, raw) catch return null;
+    return out;
+}
 
 /// The lowest manifest version that describes this entry. The version is a compatibility
 /// claim: an older reader accepts only 2..4, so stamping v6 unconditionally made a binary
 /// downgrade discard the whole tier. v6 = inherited chunks, v5 = the MTP head's QSA half.
 pub fn metaVersionFor(e: IndexEntry) u8 {
+    if (e.quant.weight_identity != null) return weight_identity_version;
     // v13: an older reader would restore the entry without the sidecar's pages and bill none of its bytes.
     if (e.kvp_bytes > 0) return 13;
     // v12: an older reader would take the sidecar's tail rows for the whole history.
@@ -261,8 +270,10 @@ pub fn renderMeta(a: std.mem.Allocator, out: *std.ArrayList(u8), e: IndexEntry, 
         }
         try out.appendSlice(a, "]");
     }
-    // v10: the media chain the rows were computed under. `start` is absent when the record
-    // holds no media row, which is every record an older binary wrote.
+    if (e.quant.weight_identity) |digest| {
+        try out.print(a, ",\"weight_identity\":\"{s}\"", .{std.fmt.bytesToHex(digest, .lower)});
+    }
+    // v10: `start` is absent when the record holds no media row.
     if (e.vision_key != 0) {
         try out.print(a, ",\"media\":{{\"key\":\"{x}\"", .{e.vision_key});
         if (e.media_start) |ms| try out.print(a, ",\"start\":{d}", .{ms});
@@ -460,7 +471,12 @@ pub fn parseManifest(obj: std.json.ObjectMap) ?Manifest {
     if (has_tools_v != .bool) return null;
     const chunk_bytes_v = obj.get("chunk_bytes") orelse return null;
     if (chunk_bytes_v != .array) return null;
-    const quant = manifestQuant(obj) orelse return null;
+    var quant = manifestQuant(obj) orelse return null;
+    if (obj.get("weight_identity")) |v| {
+        if (v != .string) return null;
+        quant.weight_identity = parseWeightIdentity(v.string) orelse return null;
+    }
+    if ((version == weight_identity_version) != (quant.weight_identity != null)) return null;
 
     var grown: ?GrownMeta = null;
     if (obj.get("grown")) |gv| grown_blk: {
@@ -1275,6 +1291,7 @@ fn parseManifestSliceInner(a: std.mem.Allocator, content: []const u8) ?ParsedMan
     var spec: ?OwnedSpecSidecar = null;
     var media_seen = false;
     var media_bad = false;
+    var weight_identity: ?[32]u8 = null;
     var media_key: ?u64 = null;
     var media_start: ?u32 = null;
     var kvp: ?KvpMeta = null;
@@ -1400,6 +1417,10 @@ fn parseManifestSliceInner(a: std.mem.Allocator, content: []const u8) ?ParsedMan
                 kvp = null;
                 scanSkipFromToken(&scanner, a, vtok) catch return null;
             }
+        } else if (std.mem.eql(u8, key, "weight_identity")) {
+            seen.markKnown(17) catch return null;
+            const tok = scanNext(&scanner, a) catch return null;
+            weight_identity = parseWeightIdentity(tokenString(tok) orelse return null) orelse return null;
         } else if (std.mem.eql(u8, key, "media")) {
             seen.markKnown(15) catch return null;
             media_seen = true;
@@ -1451,7 +1472,9 @@ fn parseManifestSliceInner(a: std.mem.Allocator, content: []const u8) ?ParsedMan
     const ct = chunk_tokens orelse return null;
     const tools = has_tools orelse return null;
     const cb = chunk_bytes orelse return null;
-    const quant = quantFromParts(scheme_raw, bits_opt, gs_opt) orelse return null;
+    var quant = quantFromParts(scheme_raw, bits_opt, gs_opt) orelse return null;
+    if ((ver == weight_identity_version) != (weight_identity != null)) return null;
+    quant.weight_identity = weight_identity;
 
     var media: ?MediaMeta = null;
     if (media_seen) {
@@ -1727,7 +1750,7 @@ test "manifest: qsa_history pooled flag defaults true on legacy manifests and ro
 test "manifest: a record this build cannot restore parses to null" {
     const base = "\"kv_len\":600,\"tokens\":3,\"has_tools\":false,\"scheme\":\"off\",\"chunk_tokens\":1024,\"chunk_bytes\":[]";
     const bad = [_][]const u8{
-        "{\"v\":14," ++ base ++ "}",
+        "{\"v\":15," ++ base ++ "}",
         "{\"v\":1," ++ base ++ "}",
         "{" ++ base ++ "}",
         "{\"v\":4,\"tokens\":3,\"has_tools\":false,\"scheme\":\"off\",\"chunk_tokens\":1024,\"chunk_bytes\":[]}",
@@ -2300,4 +2323,32 @@ test "parseManifestSlice scanSkipFromToken edge cases, DOM parity, OOM safety, a
         }
     }
     try std.testing.expect(fail_idx > 0 and fail_idx < 128);
+}
+
+test "manifest: weight identity is independent of KV quantization and media" {
+    const a = testing.allocator;
+    var e = fullEntry();
+    const digest: [32]u8 = @splat(0x42);
+    e.quant.weight_identity = digest;
+    e.vision_key = 0x15;
+    e.media_start = 2;
+    e.kvp_bytes = 4096;
+    var buf: std.ArrayList(u8) = .empty;
+    defer buf.deinit(a);
+    try renderMeta(a, &buf, e, 1024);
+    var sc = parseManifestSlice(a, buf.items) orelse return error.TestUnexpectedResult;
+    defer sc.deinit();
+    var json = try std.json.parseFromSlice(std.json.Value, a, buf.items, .{});
+    defer json.deinit();
+    const dom = parseManifest(json.value.object) orelse return error.TestUnexpectedResult;
+    try testing.expectEqual(@as(u64, 14), sc.version);
+    try testing.expectEqual(e.quant, sc.quant);
+    try testing.expectEqual(sc.quant, dom.quant);
+    try testing.expectEqualStrings(@tagName(e.quant.scheme), json.value.object.get("scheme").?.string);
+    try testing.expectEqual(MediaMeta{ .key = 0x15, .start = 2 }, sc.media.?);
+    try testing.expectEqual(@as(u64, 4096), sc.kvp.?.bytes);
+    const stripped =
+        \\{"v":14,"kv_len":1,"tokens":1,"scheme":"off","chunk_tokens":1,"has_tools":false,"chunk_bytes":[0]}
+    ;
+    try testing.expect(parseManifestSlice(a, stripped) == null);
 }

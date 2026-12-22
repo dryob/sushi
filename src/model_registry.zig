@@ -2241,6 +2241,15 @@ pub const ModelRegistry = struct {
         return self.entries.get(e.id) == e;
     }
 
+    pub const overlay_suffix = "-overlay";
+
+    pub fn overlayParentLocked(self: *ModelRegistry, id: []const u8) ?*LoadedModel {
+        if (!std.mem.endsWith(u8, id, overlay_suffix) or self.entries.contains(id)) return null;
+        const parent = self.peekLocked(id[0 .. id.len - overlay_suffix.len]) orelse return null;
+        if (parent.state != .ready or (parent.config orelse return null).overlay_digest == null) return null;
+        return parent;
+    }
+
     pub fn peekLocked(self: *ModelRegistry, id: []const u8) ?*LoadedModel {
         return self.entries.get(id);
     }

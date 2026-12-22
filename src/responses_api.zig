@@ -620,7 +620,7 @@ fn parseResponsesRequest(
     if (!try resolveResponsesReasoning(allocator, stream, lm, req, &effort_snap, out)) return false;
     if (!try resolveResponsesTools(allocator, stream, lm, root, &effort_snap, out)) return false;
 
-    out.model_name = request_policy.servedModelId(lm, config);
+    out.model_name = stream.overlay_model orelse request_policy.servedModelId(lm, config);
     out.cache_key = request_parse.requestCacheKey(root);
     out.kv_quant_override = request_parse.parseKvQuantOverride(root);
     out.spec_flags = request_ingress.resolveSpecFlags(config, lm, req.flag("enable_drafter"), req.flag("enable_mtp"), req.flag("enable_batch_mtp"));

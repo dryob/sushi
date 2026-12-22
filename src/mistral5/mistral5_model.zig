@@ -82,6 +82,7 @@ fn restoreRow(comptime rank: usize, dst: Arr, seq: Arr, checkpoint: usize) !void
 }
 
 pub const Request = struct {
+    projection_overlay: bool = false,
     spec: state.Spec = .{},
     dim: u32 = 3072,
     cache: state.Cache = .{},
@@ -901,6 +902,7 @@ pub const Model = struct {
     config: config.Config,
     storage: trunk.Weights,
     weights: schema.ModelWeights,
+    overlay_blocks: ?[]const schema.BlockW = null,
     stream: ?*stream_mod.StreamEngine = null,
     kv_offload: ?*offload.Runtime = null,
     s: api.Stream,
@@ -984,6 +986,11 @@ pub const Model = struct {
         try remaining.map.ensureTotalCapacity(@intCast(vision_keys.items.len));
         var bound = try schema.ModelWeights.initOpt(a, &c, w, cfg.has_vision, streaming);
         errdefer bound.deinit(a);
+        const overlay_blocks = if (w.overlay_digest != null)
+            try schema.ModelWeights.overlayBlocks(a, &c, w, streaming)
+        else
+            null;
+        errdefer if (overlay_blocks) |blocks| a.free(blocks);
         const expert_stream: ?*stream_mod.StreamEngine = if (streaming) blk: {
             const dir = cfg.expert_source_dir orelse return error.MissingExpertSourceDir;
             const slots = if (cfg.expert_cache_slots > 0) cfg.expert_cache_slots else 2;
@@ -1060,6 +1067,7 @@ pub const Model = struct {
             .config = c,
             .storage = storage,
             .weights = bound,
+            .overlay_blocks = overlay_blocks,
             .stream = expert_stream,
             .kv_offload = kv_off,
             .s = s,
@@ -1081,6 +1089,7 @@ pub const Model = struct {
         self.own.deinit();
         if (self.kv_offload) |rt| rt.destroy();
         if (self.stream) |st| st.deinit();
+        if (self.overlay_blocks) |blocks| self.allocator.free(blocks);
         self.weights.deinit(self.allocator);
         self.storage.deinit();
         self.allocator.destroy(self);
@@ -2002,6 +2011,39 @@ test "mistral5 joined decode matches independent slots and resumes solo MTP" {
             for (ref, try api.hostResult(f32, after, null)) |want, got| try std.testing.expect(@abs(want - got) < 1e-3);
         }
     }
+    // A different output projection must change the selected row, not its neighbor.
+    const alt = try a.dupe(schema.BlockW, m.weights.blocks);
+    defer a.free(alt);
+    alt[0].attention.gdp.wo.weight = try reader.get("", "", api.getShape(alt[0].attention.gdp.wo.weight), .bf16);
+    m.overlay_blocks = alt;
+    defer m.overlay_blocks = null;
+    var primary = empty;
+    defer primary.deinit();
+    var overlay = empty;
+    defer overlay.deinit();
+    overlay.projection_overlay = true;
+    var p_solo = empty;
+    defer p_solo.deinit();
+    var o_solo = empty;
+    defer o_solo.deinit();
+    o_solo.projection_overlay = true;
+    const p_out = try m.forwardPlain(&p_solo, 3);
+    defer api.free(p_out);
+    const o_out = try m.forwardPlain(&o_solo, 3);
+    defer api.free(o_out);
+    const pair = try m.forwardBatch(&.{ &primary, &overlay }, &.{ 3, 3 });
+    defer api.free(pair);
+    const want_primary = try api.hostResult(f32, p_out, null);
+    const want_overlay = try api.hostResult(f32, o_out, null);
+    const both = try api.hostResult(f32, pair, null);
+    var changed = false;
+    for (want_primary, want_overlay, both[0..64], both[64..128]) |p, o, p_joined, o_joined| {
+        changed = changed or @abs(p - o) > 1e-3;
+        try std.testing.expect(@abs(p - p_joined) < 1e-3);
+        try std.testing.expect(@abs(o - o_joined) < 1e-3);
+    }
+    try std.testing.expect(changed);
+
     // Exercise the packed projections and the scheduler-to-sampler boundary at both widths.
     const g = @import("mistral5_gdp.zig").Geometry.init(c.gdp.n_v_heads);
     m.weights.blocks[0].attention.gdp.in_proj = try reader.fast6(@intCast(g.projected + g.gate_dim));

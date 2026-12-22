@@ -259,6 +259,15 @@ consolidated checkpoint.
   `U8 .esc_val[K]`.
 
 <a id="pack-revision"></a>
+#### Local projection overlay
+
+An optional `projection-overlay/consolidated.safetensors.index.json` under a Mistral 5 pack uses the same `weight_map`
+shape as the parent, with shard filenames relative to `projection-overlay/`. Its tensors retain the parent's names
+and shapes. Only FAST6-G1 `.weight`/`.scales` pairs for `layers.<n>.attention.wo`, `layers.<n>.routed_expert_up_proj`,
+`layers.<n>.shared_experts.w2`, and `layers.<n>.ffn.ffn.w2` can be replaced. Unlisted pairs share the parent weights.
+An empty or inconsistent overlay is a load error. Install or remove the directory with the pack unloaded.
+[HTTP projection variants](server-http-apis.md#local-projection-variants) use these tensors without loading a second pack.
+
 ## Pack revision
 
 Prevents serving folders that mix two uploads under the same model name (`src/pack_stamp.zig`, checked first in

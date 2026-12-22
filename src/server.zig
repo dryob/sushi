@@ -1496,7 +1496,9 @@ pub fn handleConnection(
     }
     const lm = (try holdModel(allocator, stream, scheduler, requested_model_id, status_read)) orelse return;
     defer if (status_read) scheduler.releaseStatus(lm) else scheduler.release(lm);
-    stream.served_model = if (lm.config) |cfg| request_policy.servedModelId(lm, cfg) else if (lm.id.len > 0) lm.id else null;
+    if (stream.overlay_model != null and (lm.config == null or lm.config.?.overlay_digest == null))
+        return http_conn.sendErrorResponse(allocator, stream, "404 Not Found", "model_not_found", "Unknown model id", 404);
+    stream.served_model = stream.overlay_model orelse (if (lm.config) |cfg| request_policy.servedModelId(lm, cfg) else if (lm.id.len > 0) lm.id else null);
     defer stream.served_model = null;
 
     const text_gen_reject: ?[]const u8 = textGenRejectReason(textGenTargetOf(lm));
@@ -1572,6 +1574,15 @@ fn liveSessions(registry: *ModelRegistry, buf: *[2 * instr.MAX_SESSIONS]instr.Se
 /// A request's `model` routed (`routeRequestModel`): a registered id, "" for the default; null once the 404 is sent.
 fn routeModel(allocator: std.mem.Allocator, stream: *http_conn.Conn, registry: *ModelRegistry, requested: []const u8) !?[]const u8 {
     const home: ?[]const u8 = if (std.c.getenv("HOME")) |h| std.mem.span(h) else null;
+    stream.overlay_model = null;
+    if (std.mem.endsWith(u8, requested, ModelRegistry.overlay_suffix)) {
+        registry.mutex.lockUncancelable(stream.io);
+        defer registry.mutex.unlock(stream.io);
+        if (registry.overlayParentLocked(requested)) |parent| {
+            stream.overlay_model = requested;
+            return parent.id;
+        }
+    }
     switch (http_conn.routeRequestModel(registry, requested, home)) {
         .entry => |id| return id,
         .default => return "",
@@ -1665,6 +1676,11 @@ fn holdTurnModel(allocator: std.mem.Allocator, stream: *http_conn.Conn, model_id
     };
     if (try refuseNonTextModel(allocator, stream, registry, id)) return null;
     const lm = (try holdModel(allocator, stream, scheduler, id, false)) orelse return null;
+    if (stream.overlay_model != null and (lm.config == null or lm.config.?.overlay_digest == null)) {
+        scheduler.release(lm);
+        try http_conn.sendErrorResponse(allocator, stream, "404 Not Found", "model_not_found", "Unknown model id", 404);
+        return null;
+    }
     if (textGenRejectReason(textGenTargetOf(lm))) |reason| {
         scheduler.release(lm);
         try http_conn.sendErrorResponse(allocator, stream, "400 Bad Request", "invalid_request_error", reason, 400);

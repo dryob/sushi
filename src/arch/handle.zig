@@ -1082,11 +1082,14 @@ pub fn requestAblated(request: anytype) bool {
     return false;
 }
 
-pub fn stamp(req: anytype, active: ?ablation.Active, session: [32]u8) void {
+pub fn stamp(req: anytype, active: ?ablation.Active, session: [32]u8, overlay: bool) void {
     if (comptime @hasField(@TypeOf(req.*), "member")) switch (req.member) {
-        inline else => |*r| if (comptime @hasField(@TypeOf(r.*), "ablation")) {
-            r.ablation = active;
-            r.session_tag = session;
+        inline else => |*r| {
+            if (comptime @hasField(@TypeOf(r.*), "projection_overlay")) r.projection_overlay = overlay;
+            if (comptime @hasField(@TypeOf(r.*), "ablation")) {
+                r.ablation = active;
+                r.session_tag = session;
+            }
         },
     };
 }

@@ -1045,7 +1045,7 @@ fn recordLiveSession(sch: *Scheduler, s: *const Slot, phase: metrics_mod.Session
     // A continuation shows as the reply it carries on: its id, tokens, cap and age.
     const head = s.continuation_of;
     const generated = s.completion_tokens + if (head) |h| h.completion_tokens else 0;
-    var session = metrics_mod.Session.init(s.model.id, phase, prompt + s.completion_tokens, s.cached_tokens, generated, state_bytes);
+    var session = metrics_mod.Session.init(s.servedId(), phase, prompt + s.completion_tokens, s.cached_tokens, generated, state_bytes);
     // sushi extensions over the upstream row: the stable submit sequence, the
     // request's own output cap, and its age — measured from the immutable
     // arrival anchor `Slot.init` stamped, re-derived at every publish so a
@@ -1177,9 +1177,10 @@ pub fn pointRequestStamp(request_id: u64, r: anytype) ?u64 {
         mixU64(&h, if (r.seat) |st| @as(u64, st) + 1 else 0);
     }
     if (comptime @hasField(R, "kv")) {
-        mixU64(&h, @intFromEnum(r.kv.scheme));
+        mixU64(&h, @backingInt(r.kv.scheme));
         mixU64(&h, r.kv.bits);
         mixU64(&h, r.kv.group_size);
+        if (r.kv.weight_identity) |digest| mixU64(&h, std.hash.Wyhash.hash(0, &digest));
     }
     if (comptime @hasField(R, "state")) {
         for (r.state[0..@min(layers, r.state.len)]) |*st| mixLayerState(&h, st);

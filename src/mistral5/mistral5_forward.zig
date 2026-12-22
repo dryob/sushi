@@ -306,7 +306,32 @@ pub fn forwardGroups(m: *model.Model, groups: []const Group, embeddings: Arr) !A
         total += g.rows;
     }
     try mlp.check(embeddings, .bfloat16, &.{ @intCast(total), @intCast(m.config.dim) });
+    for (groups[1..]) |g| {
+        if (g.req.projection_overlay != groups[0].req.projection_overlay)
+            return forwardMixed(m, groups, embeddings);
+    }
     return run(m, groups[0].req, groups, embeddings, null);
+}
+
+fn forwardMixed(m: *model.Model, groups: []const Group, embeddings: Arr) !Arr {
+    var results: [model.max_batch]Arr = undefined;
+    var count: usize = 0;
+    defer for (results[0..count]) |result| api.free(result);
+    var row: usize = 0;
+    var start: usize = 0;
+    while (start < groups.len) {
+        var end = start;
+        var next_row = row;
+        while (end < groups.len and groups[end].req.projection_overlay == groups[start].req.projection_overlay) : (end += 1)
+            next_row += groups[end].rows;
+        const input = try model.rows(embeddings, row, next_row);
+        defer api.free(input);
+        results[count] = try run(m, groups[start].req, groups[start..end], input, null);
+        count += 1;
+        row = next_row;
+        start = end;
+    }
+    return api.concat(results[0..count], 0);
 }
 
 /// A null sink specializes away the entire calibration path.
@@ -325,7 +350,8 @@ fn run(m: *model.Model, r: *model.Request, groups: ?[]const Group, embeddings: A
     defer if (pending) |*p| p.deinit();
     var gdp_idx: usize = 0;
     var dsa_idx: usize = 0;
-    for (m.config.layerSlice(), m.weights.blocks) |spec, *weights| {
+    const blocks = if (r.projection_overlay) m.overlay_blocks orelse return error.MissingProjectionOverlay else m.weights.blocks;
+    for (m.config.layerSlice(), blocks) |spec, *weights| {
         var o: Ops = .{ .s = m.s };
         defer o.deinit();
         const cursor = if (spec.mixer == .gdp) &gdp_idx else &dsa_idx;

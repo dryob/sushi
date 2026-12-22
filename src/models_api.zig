@@ -990,7 +990,15 @@ pub fn handleModels(allocator: std.mem.Allocator, stream: *Conn) !void {
         for (ordered.items) |entry| {
             const snap = try ModelRowSnapshot.capture(arena, entry);
             if (snap == .stub) has_stub = true;
-            snaps.appendAssumeCapacity(snap);
+            try snaps.append(arena, snap);
+            if (snap == .ready and entry.config.?.overlay_digest != null) {
+                const id = try std.mem.concat(arena, u8, &.{ entry.id, @import("model_registry.zig").ModelRegistry.overlay_suffix });
+                if (registry.overlayParentLocked(id) != null) {
+                    var alias = snap;
+                    alias.ready.model_id = id;
+                    try snaps.append(arena, alias);
+                }
+            }
         }
     }
 
@@ -1037,7 +1045,15 @@ pub fn handleModelGet(allocator: std.mem.Allocator, stream: *Conn, raw_id: []con
     {
         registry.mutex.lockUncancelable(stream.io);
         defer registry.mutex.unlock(stream.io);
-        if (registry.peekLocked(id)) |entry| snap_opt = try ModelRowSnapshot.capture(snap_arena.allocator(), entry);
+        if (registry.peekLocked(id)) |entry| {
+            snap_opt = try ModelRowSnapshot.capture(snap_arena.allocator(), entry);
+        } else if (registry.overlayParentLocked(id)) |parent| {
+            var alias = try ModelRowSnapshot.capture(snap_arena.allocator(), parent);
+            if (alias == .ready) {
+                alias.ready.model_id = id;
+                snap_opt = alias;
+            }
+        }
     }
     if (snap_opt) |*snap| {
         var path_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -2046,7 +2062,7 @@ pub fn handleProps(allocator: std.mem.Allocator, stream: *Conn, lm: *LoadedModel
     const extra_json = try std.fmt.allocPrint(allocator, "{s}{s}{s}{s}{s}{s}{s},\"pack_revision\":{s}", .{ transfer_json, ngram_json, batching_json, settings_json, update_json, fallbacks_json, fast_model_json, revision_json });
     defer allocator.free(extra_json);
 
-    const body = try renderPropsBody(allocator, config, request_policy.servedModelId(lm, config), ctx_str, active_mem, peak_mem, available_mem, safe_ctx, cache_mem, processKvCacheBytes(), process, memory.json, extra_json);
+    const body = try renderPropsBody(allocator, config, stream.overlay_model orelse request_policy.servedModelId(lm, config), ctx_str, active_mem, peak_mem, available_mem, safe_ctx, cache_mem, processKvCacheBytes(), process, memory.json, extra_json);
     defer allocator.free(body);
     try http_conn.sendResponse(stream, "200 OK", "application/json", body);
 }

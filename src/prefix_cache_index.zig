@@ -1054,6 +1054,7 @@ pub fn Ops(comptime HotPrefixCache: type, comptime restoreMoveEnabled: fn () boo
                     w.update(std.mem.asBytes(&q_scheme));
                     w.update(std.mem.asBytes(&quant.bits));
                     w.update(std.mem.asBytes(&quant.group_size));
+                    if (quant.weight_identity) |digest| w.update(&digest);
                     w.update(std.mem.asBytes(&vision_key));
                     const ms: usize = media_start orelse 0;
                     w.update(std.mem.asBytes(&ms));

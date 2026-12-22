@@ -586,6 +586,7 @@ pub const SubmitParams = struct {
     media_chain: []const prefix_policy.MediaSpan = &.{},
     /// Workload key for hot-cache eviction (0 = anonymous).
     session_tag: [32]u8 = @splat(0),
+    overlay_model: ?[]const u8 = null,
     ablation: ?@import("../arch/handle.zig").ablation.Active = null,
     cache_key: u64 = 0,
     /// Client supplied token ids directly: never respelled by `respellPrompt`.
@@ -656,6 +657,7 @@ pub const Slot = struct {
     model: *LoadedModel,
     /// Monotonic submit sequence stamped under `queue_mu`; immutable after assignment.
     request_id: u64 = 0,
+    overlay_model: ?[]const u8 = null,
 
     // ── Per-slot model/KV/arch state (owned by the slot) ──
     cache: KVCache,
@@ -800,14 +802,18 @@ pub const Slot = struct {
         const slot = try allocator.create(Self);
         errdefer allocator.destroy(slot);
 
-        var cache = try initCache(allocator, config, kv_quant_config);
+        var kv_cfg = kv_quant_config;
+        if (params.overlay_model != null) kv_cfg.weight_identity = config.overlay_digest orelse return error.MissingProjectionOverlay;
+        var cache = try initCache(allocator, config, kv_cfg);
         errdefer cache.deinit();
+        const overlay_model = if (params.overlay_model) |id| try allocator.dupe(u8, id) else null;
+        errdefer if (overlay_model) |id| allocator.free(id);
 
         const ssm_entries = try initSsmEntries(allocator, config);
         errdefer if (ssm_entries) |entries| freeSsmEntries(allocator, params.model, entries, false);
 
         var slot_request = try sched.initRequest(allocator, config);
-        if (slot_request) |*req| @import("../arch/handle.zig").stamp(req, params.ablation, params.session_tag);
+        if (slot_request) |*req| @import("../arch/handle.zig").stamp(req, params.ablation, params.session_tag, overlay_model != null);
         errdefer if (slot_request) |*req| req.deinit();
 
         const full_prompt_src = params.full_prompt orelse params.prompt_ids;
@@ -828,6 +834,7 @@ pub const Slot = struct {
             .allocator = allocator,
             .io = io,
             .model = params.model,
+            .overlay_model = overlay_model,
             .cache = cache,
             .moe_seq_offset = 0,
             .ssm_entries = ssm_entries,
@@ -904,6 +911,10 @@ pub const Slot = struct {
         return slot;
     }
 
+    pub fn servedId(self: *const Self) []const u8 {
+        return self.overlay_model orelse self.model.id;
+    }
+
     /// Free everything the slot owns. Safe only on the inference thread after `complete`
     /// has waited out all passes and queued the slot for cleanup.
     pub fn deinit(self: *Self) void {
@@ -921,6 +932,7 @@ pub const Slot = struct {
         self.allocator.free(self.full_prompt);
         self.allocator.free(self.media_chain);
         self.allocator.free(self.eos_token_ids);
+        if (self.overlay_model) |id| self.allocator.free(id);
         if (self.error_code) |code| {
             if (code.ptr != static_error_name.ptr) self.allocator.free(code);
         }

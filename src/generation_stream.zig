@@ -718,6 +718,7 @@ pub fn nonStreamingViaScheduler(
         .vision_key = prefix_cache_mod.chainKey(media_chain),
         .media_chain = media_chain,
         .session_tag = if (conn) |c| c.session_tag else @splat(0),
+        .overlay_model = if (conn) |c| c.overlay_model else null,
         .ablation = if (conn) |c| c.ablation else null,
         .cache_key = cache_key,
         .kv_quant_config = kv_quant_override,

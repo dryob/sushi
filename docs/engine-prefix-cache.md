@@ -17,7 +17,7 @@ Index: [AGENTS.md](../AGENTS.md#docs-index). Related: [engine-kv-cache](engine-k
 | `src/arch/prefix.zig`, `src/arch/prefix_controller.zig` | Arch dispatch seam and unified restore-point/seat controller (`Lives`, `Seat`, `take`/`release`, write-through, flush, rollback, whole/stepped `DiskJob`) |
 | `src/kv_disk_cache.zig`, `src/kv_disk_types.zig` | SSD tier struct, public types/constants, lifecycle, and delegations |
 | `src/kv_disk_restore.zig`, `src/kv_disk_persist.zig`, `src/kv_disk_index.zig` | SSD lookup/restore; commit/chunk/sidecar/ring/held persistence & donor linking; manifest scan, poisoning, `.kvp` sidecars, budget/GC/cut |
-| `src/disk_format.zig` | Host-tier SSD wire format (`META_VERSION_MAX = 13`): safetensors header, `IndexEntry`, `meta.json` render/version/parse |
+| `src/disk_format.zig` | Host-tier SSD wire format (`META_VERSION_MAX = 14`): safetensors header, `IndexEntry`, `meta.json` render/version/parse |
 | `src/disk_placement.zig` | Default SSD budget (`resolveDiskBudget`), cache roots, `kvOffloadDir`, volume space, model fingerprint, startup/usage lines |
 | `src/prefix/store.zig`, `src/prefix_vfs.zig`, `src/prefix_vfs_tensors.zig` | Flat CAS blob store (`FORMAT_VERSION = 2`), compatibility re-export, and row-group/fixed tensor block codec directly into Cooler/MLX buffers via `src/safetensors.zig` |
 | `src/kv_disk_fs.zig`, `src/kv_disk_writer.zig` | SSD tier CAS file ops and background FIFO writer thread (byte permit, multi-part tickets, path fencing) |
@@ -32,7 +32,7 @@ Index: [AGENTS.md](../AGENTS.md#docs-index). Related: [engine-kv-cache](engine-k
 Pure policy (`src/prefix_policy.zig`) and wire format (`src/disk_format.zig`) are host-tier and MLX-free (`zig build test-host`).
 
 - **RAM entry cap**: equals the model's resolved `max_concurrent` (default 1; `--prefix-cache-entries` is removed and refused). `setMaxEntries` evicts immediately on shrink, sparing checked-out and live-restored entries. When `max_kv_tokens` is set, retained entries share that token pool and evict oldest-first; live/restored entries count once via `sched_policy.heldTokensFor`.
-- **Manifest versions (`META_VERSION_MAX = 13`, `src/disk_format.zig`)**: `metaVersionFor` stamps the lowest version describing the entry so older binaries only drop records using unsupported features:
+- **Manifest versions (`META_VERSION_MAX = 14`, `src/disk_format.zig`)**: `metaVersionFor` stamps the lowest version describing the entry so older binaries only drop records using unsupported features:
   - `v4`: base chunks + SSM checkpoints + `spec.safetensors` (`d{layer}.*` / `m{layer}.*`)
   - `v5`: MTP head QSA aux metadata (`SpecHeadMeta`)
   - `v6`: `inherited_chunks` (hard-linked donor chunks)
@@ -41,6 +41,7 @@ Pure policy (`src/prefix_policy.zig`) and wire format (`src/disk_format.zig`) ar
   - `v10`: `vision_key` + `media_start` media-chain identity
   - `v11`: split row segments (`grown`: `g<n>.safetensors`, `span`, `inherited`)
   - `v12`: segmented sidecars (`spec.segs` -> `p<j>.safetensors`, `qsa_history.segs` -> `q<j>.safetensors`, each recording `{bytes, hash}`)
+  - `v14`: `weight_identity` separates overlay rows and donors by loaded tensor content; older builds skip these records. Primary records keep their existing versions.
   - `v13`: SSD KV page-offload sidecars (`kvp_bytes`, `kvp_base` -> `<root>/kvp/e<id>.kvp` + `.kvi`), billed separately in `kvp_live_bytes`; base entries chained by live heirs cannot be evicted before them.
 - **Safetensors encoding (`src/safetensors.zig`, `disk_format.encodeHeader`)**: single encoding for staged and synchronous writes; rejects non-UTF-8 tensor names (`DiskCacheBadTensorName`), non-plain ASCII `__metadata__`, reserved/duplicate keys, and offset overflow (`DiskCacheBadMetadata`).
 

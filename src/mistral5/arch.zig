@@ -213,8 +213,13 @@ pub fn init(_: std.Io, a: std.mem.Allocator, config: Config, weights: *trunk.Wei
         )) return error.OutOfMemory;
     }
     shell.arch_state.mistral5 = .{ .model = m, .weights = &m.storage };
+    shell.config.overlay_digest = m.storage.overlay_digest;
     host.finishCoolerBoot(&config);
     return shell;
+}
+
+pub fn adoptLoaded(config: *Config, loaded: *const Config) void {
+    config.overlay_digest = loaded.overlay_digest;
 }
 
 pub fn applyCacheBias(xfm: Model, bias: f32, label: ?[]const u8, auto: bool, adaptive: bool, layout_key: f32, has_disk_prefix: bool) bool {

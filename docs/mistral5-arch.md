@@ -83,6 +83,10 @@ Mistral 5 checkpoints use consolidated Megatron-style sublayer indexing (`params
 
 ---
 
+A [local projection overlay](pack-format.md#local-projection-overlay) adds only its replacement tensors to the
+resident weight bill, even when experts stream. Mixed-weight batches split the trunk forward by contiguous variant,
+join the hidden rows in request order, and use the same vision and MTP weights and per-request state as solo forward.
+
 ## 3. Speculative Decoding (MTP-1 Recurrent Drafter)
 
 Implemented in `src/mistral5/mistral5_mtp.zig`, `src/mistral5/mistral5_drafter.zig`, and `src/mistral5/mistral5_shortlist.zig` on the shared `drafter_round.Rounds` loop (`head_kind = .mtp`):

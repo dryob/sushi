@@ -35,7 +35,13 @@ pub fn weights(io: std.Io, allocator: Allocator, model_dir: []const u8, config: 
     var src = try open(io, allocator, model_dir);
     defer src.deinit();
     var plan = try store.Plan.initWithOptions(&src, &c, load_vision, isStreamingActive(config));
-    return try plan.load(allocator);
+    var overlay = try store.Source.openOverlay(io, allocator, model_dir);
+    defer if (overlay) |*src_overlay| src_overlay.deinit();
+    var extra = if (overlay) |*src_overlay| try overlayPlan(&plan, src_overlay) else null;
+    var loaded = try plan.load(allocator);
+    errdefer loaded.deinit();
+    if (extra) |*p| loaded.overlay_digest = try p.loadOverlay(&loaded);
+    return loaded;
 }
 
 pub fn residentLoadBytes(io: std.Io, allocator: Allocator, model_dir: []const u8, config: *const ModelConfig, load_vision: bool, mtp_on: bool) !?u64 {
@@ -43,7 +49,17 @@ pub fn residentLoadBytes(io: std.Io, allocator: Allocator, model_dir: []const u8
     var src = try open(io, allocator, model_dir);
     defer src.deinit();
     const plan = try store.Plan.initWithOptions(&src, &c, load_vision, isStreamingActive(config));
-    return (try plan.residentBytes()) +| weight_bill.draftTableBytes(&c);
+    var overlay = try store.Source.openOverlay(io, allocator, model_dir);
+    defer if (overlay) |*src_overlay| src_overlay.deinit();
+    const extra = if (overlay) |*src_overlay| try (try overlayPlan(&plan, src_overlay)).residentBytes() else 0;
+    return (try plan.residentBytes()) +| extra +| weight_bill.draftTableBytes(&c);
+}
+
+fn overlayPlan(base: *const store.Plan, source: *store.Source) !store.Plan {
+    var extra = store.Plan{ .src = source };
+    for (base.outputs.items) |out| try extra.addOverlayOutput(out.name, out.shape, out.kind);
+    try extra.validateOverlay();
+    return extra;
 }
 
 const weight_bill = @import("mistral5_bill.zig");
@@ -70,6 +86,7 @@ const ArenaBill = struct {
     full: std.ArrayList(u64) = .empty,
     partial: std.ArrayList(u64) = .empty,
     trunk_end: ?[2]usize = null,
+    overlay: ?*store.Plan = null,
 
     fn append(self: *ArenaBill, size: u64, routed: bool) !void {
         try self.full.append(self.a, size);
@@ -80,6 +97,11 @@ const ArenaBill = struct {
         if (self.trunk_end == null and (std.mem.startsWith(u8, p, "mtp_") or std.mem.startsWith(u8, suffix, "mtp_")))
             self.trunk_end = self.lengths();
         try self.append(try store.outputBytes(shape, kind), kind == .experts and std.mem.startsWith(u8, p, "layers."));
+        if (self.overlay) |extra| {
+            var buf: [192]u8 = undefined;
+            const name = try std.fmt.bufPrint(&buf, "{s}{s}", .{ p, suffix });
+            try extra.addOverlayOutput(name, shape, kind);
+        }
         return api.none;
     }
 
@@ -170,7 +192,12 @@ const ArenaBill = struct {
         _ = try schema.describe(self.a, self.config, reader, false);
         const end = self.lengths();
         if (vision and self.catalog.hasWeight("vision_encoder.patch_conv.weight")) try schema.describeVision(self.config, reader);
-        return self.split(streamed, end);
+        var result = self.split(streamed, end);
+        if (self.overlay) |extra| {
+            try extra.validateOverlay();
+            result.trunk +|= try extra.residentBytes();
+        }
+        return result;
     }
 
     fn split(self: *const ArenaBill, streamed: bool, end: [2]usize) ResidentSplit {
@@ -204,12 +231,27 @@ pub fn catalogResidentSplit(
     mtp_on: bool,
     _: bool,
 ) !?ResidentSplit {
+    return catalogSplit(std.Io.Threaded.global_single_threaded.io(), allocator, catalog, config, streamed, want_vision, mtp_on);
+}
+
+fn catalogSplit(
+    io: std.Io,
+    allocator: Allocator,
+    catalog: *const CheckpointCatalog,
+    config: *const ModelConfig,
+    streamed: bool,
+    want_vision: bool,
+    mtp_on: bool,
+) !?ResidentSplit {
     var c = config.mistral5 orelse return null;
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const a = arena.allocator();
     if (!mtp_on or !catalog.hasWeight("mtp_linear.weight")) c.mtp = null;
-    var bill = ArenaBill{ .a = a, .catalog = catalog, .config = &c };
+    var overlay = try store.Source.openOverlay(io, allocator, catalog.dir_path);
+    defer if (overlay) |*src_overlay| src_overlay.deinit();
+    var extra = if (overlay) |*src_overlay| store.Plan{ .src = src_overlay } else null;
+    var bill = ArenaBill{ .a = a, .catalog = catalog, .config = &c, .overlay = if (extra) |*p| p else null };
     if (c.pack == null) {
         var raw = RawArenaBill{ .bill = &bill };
         return try bill.describe(&raw, streamed, want_vision);
@@ -220,11 +262,11 @@ pub fn catalogResidentSplit(
 pub fn streamedSplit(io: std.Io, allocator: Allocator, model_dir: []const u8, config: *const ModelConfig) !?ResidentSplit {
     const mtp = config.stream_mtp_head;
     if (CheckpointCatalog.currentFor(model_dir)) |cat| {
-        return catalogResidentSplit(allocator, cat, config, true, true, mtp, true);
+        return catalogSplit(io, allocator, cat, config, true, true, mtp);
     }
     var cat = try CheckpointCatalog.openWithOptions(allocator, io, model_dir, .{ .tolerate_bad_index = true });
     defer cat.deinit();
-    return catalogResidentSplit(allocator, &cat, config, true, true, mtp, true);
+    return catalogSplit(io, allocator, &cat, config, true, true, mtp);
 }
 
 const ManifestCollector = struct {
@@ -842,4 +884,62 @@ test "mistral5 catalogResidentSplit matches WeightArena plannedMappedBytes on ra
     try testing.expectEqual(0, ragged.vision);
     try testing.expectEqual(16384, ragged.resident_experts.?.text);
     try testing.expectEqual(16384, ragged.resident_experts.?.vision);
+}
+
+test "mistral5 projection overlay bills resident tensors even when experts stream" {
+    const a = testing.allocator;
+    const io = testing.io;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    var c = try tinyPair1(a, arena.allocator());
+    c.pack.?.trunk_codec = .fast6_g1;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var writer = TestWriter{ .aa = arena.allocator(), .pair1_meta = &.{ 4, 128, 32, 6, 256, 44 } };
+    const shard = try writer.makeShard(tmp.dir, &c, false);
+    try tmp.dir.writeFile(io, .{ .sub_path = "s.safetensors", .data = shard });
+    var path: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = path[0..try tmp.dir.realPath(io, &path)];
+    var cfg = ModelConfig{ .model_type = "mistral5", .mistral5 = c, .stream_mtp_head = false };
+    const before = (try residentLoadBytes(io, a, dir, &cfg, false, false)).?;
+
+    try tmp.dir.createDir(io, "projection-overlay", .default_dir);
+    var alt = try tmp.dir.openDir(io, "projection-overlay", .{});
+    defer alt.close(io);
+    const base = "layers.0.routed_expert_up_proj";
+    var overlay_writer = TestWriter{ .aa = arena.allocator() };
+    try overlay_writer.hdr.append(overlay_writer.aa, '{');
+    try overlay_writer.emit(base ++ ".weight", &.{ 128, schema.fast6Words(128) }, "I32", 4);
+    try overlay_writer.emit(base ++ ".scales", &.{ 1, 128 }, "F32", 4);
+    try overlay_writer.hdr.append(overlay_writer.aa, '}');
+    const header = overlay_writer.hdr.items;
+    const payload = try arena.allocator().alloc(u8, 8 + header.len + overlay_writer.offset);
+    std.mem.writeInt(u64, payload[0..8], header.len, .little);
+    @memcpy(payload[8..][0..header.len], header);
+    @memset(payload[8 + header.len ..], 1);
+    try alt.writeFile(io, .{ .sub_path = "s.safetensors", .data = payload });
+    try alt.writeFile(io, .{ .sub_path = store.index_name, .data =
+        \\{"weight_map":{"layers.0.routed_expert_up_proj.weight":"s.safetensors","layers.0.routed_expert_up_proj.scales":"s.safetensors"}}
+    });
+
+    const after = (try residentLoadBytes(io, a, dir, &cfg, false, false)).?;
+    const scale_bytes: u64 = 128 * @sizeOf(f32);
+    try testing.expectEqual(before + model_weights.WeightArena.plannedMappedBytes(&.{ overlay_writer.offset - scale_bytes, scale_bytes }), after);
+    cfg.expert_streaming = true;
+    const loaded = (try residentLoadBytes(io, a, dir, &cfg, false, false)).?;
+    const streamed = (try streamedSplit(io, a, dir, &cfg)).?;
+    try testing.expectEqual(loaded, streamed.trunk + streamed.mtp);
+    try testing.expect(streamed.resident_experts != null);
+
+    // A valid one-tensor index and shard cannot silently reuse the primary scale.
+    const separator = std.mem.indexOf(u8, header, "},\"").? + 1;
+    const weight_size = overlay_writer.offset - scale_bytes;
+    std.mem.writeInt(u64, payload[0..8], separator + 1, .little);
+    payload[8 + separator] = '}';
+    @memset(payload[8 + separator + 1 ..][0..weight_size], 1);
+    try alt.writeFile(io, .{ .sub_path = "s.safetensors", .data = payload[0 .. 8 + separator + 1 + weight_size] });
+    try alt.writeFile(io, .{ .sub_path = store.index_name, .data =
+        \\{"weight_map":{"layers.0.routed_expert_up_proj.weight":"s.safetensors"}}
+    });
+    try expectError(error.InvalidProjectionOverlay, residentLoadBytes(io, a, dir, &cfg, false, false));
 }

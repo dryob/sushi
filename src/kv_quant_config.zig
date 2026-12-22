@@ -24,6 +24,8 @@ pub const KVQuantConfig = struct {
     /// scale+bias pair along the last axis. mlx-c convention is 64 for
     /// 4-, 6- and 8-bit weights; we match that.
     group_size: u32,
+    /// Provenance of the rows, independent of their storage scheme; null for the primary weights.
+    weight_identity: ?[32]u8 = null,
 
     pub const dense: KVQuantConfig = .{ .scheme = .off, .bits = 0, .group_size = 0 };
     /// What a load stores at when neither `--kv-quant` nor `model-settings.json` names a scheme.

@@ -22,6 +22,7 @@ const ModelConfig = model.ModelConfig;
 pub const Weights = struct {
     map: std.StringHashMap(mlx.mlx_array),
     allocator: std.mem.Allocator,
+    overlay_digest: ?[32]u8 = null,
 
     pub fn init(allocator: std.mem.Allocator) Weights {
         return .{

@@ -10,6 +10,22 @@ const mxfp8 = @import("sushi_mxfp8");
 const Allocator = std.mem.Allocator;
 pub const ReadOp = expert_io.ReadOp;
 pub const index_name = "consolidated.safetensors.index.json";
+pub const overlay_dir = "projection-overlay";
+pub const overlay_prefix = "overlay.";
+
+fn overlayKind(name: []const u8) ?schema.Kind {
+    if (!std.mem.startsWith(u8, name, "layers.")) return null;
+    const end = std.mem.indexOfScalarPos(u8, name, "layers.".len, '.') orelse return null;
+    _ = std.fmt.parseUnsigned(u16, name["layers.".len..end], 10) catch return null;
+    const suffix = name[end + 1 ..];
+    const dot = std.mem.lastIndexOfScalar(u8, suffix, '.') orelse return null;
+    for ([_][]const u8{ "attention.wo", "routed_expert_up_proj", "shared_experts.w2", "ffn.ffn.w2" }) |family| {
+        if (!std.mem.eql(u8, suffix[0..dot], family)) continue;
+        if (std.mem.eql(u8, suffix[dot + 1 ..], "weight")) return .i32;
+        if (std.mem.eql(u8, suffix[dot + 1 ..], "scales")) return .f32;
+    }
+    return null;
+}
 
 pub fn isVisionKey(name: []const u8) bool {
     inline for (.{ "vision_encoder.", "patch_merger.", "vision_language_adapter.", "pre_mm_projector_norm." }) |prefix|
@@ -100,6 +116,29 @@ pub const Source = struct {
         }
         return self;
     }
+    pub fn openOverlay(io: std.Io, allocator: Allocator, model_dir: []const u8) !?Source {
+        if (model_dir.len == 0) return null;
+        const path = try std.fs.path.join(allocator, &.{ model_dir, overlay_dir });
+        defer allocator.free(path);
+        var dir = std.Io.Dir.cwd().openDir(io, path, .{}) catch |err| switch (err) {
+            error.FileNotFound => return null,
+            else => return err,
+        };
+        defer dir.close(io);
+        var self = try open(io, allocator, dir);
+        errdefer self.deinit();
+        var names = self.entries.keyIterator();
+        while (names.next()) |key| {
+            const kind = overlayKind(key.*) orelse return error.InvalidProjectionOverlay;
+            const suffix = if (kind == .i32) "weight" else "scales";
+            const other = if (kind == .i32) "scales" else "weight";
+            var buf: [192]u8 = undefined;
+            const partner = try std.fmt.bufPrint(&buf, "{s}{s}", .{ key.*[0 .. key.len - suffix.len], other });
+            if (!self.entries.contains(partner)) return error.InvalidProjectionOverlay;
+        }
+        return self;
+    }
+
     pub fn deinit(self: *Source) void {
         for (self.files.items) |f| f.close(self.io);
         self.arena.deinit();
@@ -326,6 +365,18 @@ pub const Plan = struct {
         return self;
     }
 
+    pub fn addOverlayOutput(self: *Plan, name: []const u8, shape: []const c_int, kind: schema.Kind) !void {
+        if (!self.src.entries.contains(name)) return;
+        if (overlayKind(name) != kind) return error.InvalidProjectionOverlay;
+        _ = try self.get("", name, shape, kind);
+        const item = &self.outputs.items[self.outputs.items.len - 1];
+        item.name = try std.mem.concat(self.src.arena.allocator(), u8, &.{ overlay_prefix, name });
+    }
+
+    pub fn validateOverlay(self: *const Plan) !void {
+        if (self.consumed != self.src.entries.count()) return error.InvalidProjectionOverlay;
+    }
+
     pub fn residentBytes(self: *const Plan) !u64 {
         const sizes = try self.src.arena.allocator().alloc(u64, self.outputs.items.len);
         for (self.outputs.items, sizes) |out, *size| size.* = out.size;
@@ -389,6 +440,30 @@ pub const Plan = struct {
         try arena.commitToEngine();
         var weights = mw.Weights.init(allocator);
         errdefer weights.deinit();
+        try self.wrap(&arena, &weights);
+        return weights;
+    }
+
+    pub fn loadOverlay(self: *Plan, weights: *mw.Weights) ![32]u8 {
+        var arena = mw.WeightArena.init(weights.allocator);
+        defer arena.deinit();
+        try self.fill(weights.allocator, &arena);
+        var hash = std.crypto.hash.sha2.Sha256.init(.{});
+        for (self.outputs.items) |out| {
+            hash.update(out.name);
+            var size: [8]u8 = undefined;
+            std.mem.writeInt(u64, &size, out.size, .little);
+            hash.update(&.{0});
+            hash.update(&size);
+            hash.update(out.bytes(&arena));
+        }
+        try arena.commitToEngine();
+        try self.wrap(&arena, weights);
+        return hash.finalResult();
+    }
+
+    fn wrap(self: *const Plan, arena: *const mw.WeightArena, weights: *mw.Weights) !void {
+        const allocator = weights.allocator;
         for (self.outputs.items) |out| {
             const key = try allocator.dupe(u8, out.name);
             errdefer allocator.free(key);
@@ -396,7 +471,6 @@ pub const Plan = struct {
             errdefer api.free(arr.array);
             try weights.map.putNoClobber(key, arr.array);
         }
-        return weights;
     }
 };
 
