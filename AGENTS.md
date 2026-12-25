@@ -2,6 +2,8 @@ The engine is your own code base and you will keep working on this, any defect y
 
 # Sushi — Agent & Project Guide
 
+In the `dryob/sushi` fork, [CLAUDE.md](CLAUDE.md) sets the branches and PR targets.
+
 A native Zig inference server for Apple Silicon (version `1.11.1` in `build.zig.zon`; Zig 0.17.1; macOS 26.2+, M1+),
 OpenAI/Anthropic/Gemini HTTP, no serve-time Python; a detached fork of `ddalcu/mlx-serve`, and its guest engine
 (`libsushi_engine.dylib`). **Sushi Cooler** (`src/tensor/`, precompiled `sushi.metallib`) is the primary Metal engine;
