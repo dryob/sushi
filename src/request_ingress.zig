@@ -501,7 +501,8 @@ pub fn admitAndArm(
     )) return false;
 
     if (params.log_admitted) {
-        log.info("  prompt={d} tokens, max_gen={d}, ctx={d} req={d}\n", .{ prompt_ids.len, out.effective_max_tokens, effective_ctx, params.req_id });
+        const variant = if (stream.overlay_model != null) ", variant=overlay" else "";
+        log.info("  prompt={d} tokens, max_gen={d}, ctx={d}{s} req={d}\n", .{ prompt_ids.len, out.effective_max_tokens, effective_ctx, variant, params.req_id });
     }
 
     out.sampling = params.sampling;

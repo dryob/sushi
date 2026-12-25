@@ -589,6 +589,7 @@ function downloadConnectionsValue(v, min = 1, max = 16, fallback = 2) {
     for (const m of A.settings?.models ?? []) saved.set(m.id, m);
     const merged = answered ? new Map() : new Map(saved);
     for (const m of mList) {
+      if (m.variant_of) continue; // loaded, unloaded and configured through its parent
       const sv = saved.get(m.id);
       merged.set(m.id, sv ? { ...sv, ...m } : m);
     }

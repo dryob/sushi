@@ -60,10 +60,12 @@ Index: [AGENTS.md](../AGENTS.md#docs-index). Related: [server-tool-calling](serv
 ### Local projection variants
 
 A ready pack with a [local projection overlay](pack-format.md#local-projection-overlay) also lists `<id>-overlay`
-in `/v1/models`. Select it with `model` (or the Gemini model path). Replies and `X-Sushi-Model` identify the selected
-variant. A registered ID takes precedence over the suffix. Load, unload and configure the parent: both IDs share
-its resident model, concurrency, vision and MTP weights. Requests retain their own state and never share a cached
-prefix across different weight identities.
+in `/v1/models`, with `variant_of` naming the parent. Select it with `model` (or the Gemini model path); like the
+parent's ID, it loads the pack on demand. Replies, `X-Sushi-Model` and the request log identify the selected variant.
+A registered ID takes precedence over the suffix. Load, unload and configure the parent: both IDs share its resident
+model, concurrency, vision and MTP weights. Requests retain their own state and never share a cached prefix across
+different weight identities. They do share the RAM prefix cache's entry cap (`--max-concurrent`, default 1), so
+clients that alternate between the two IDs need `--max-concurrent 2` or more, or the SSD tier, to keep both prefixes.
 
 <a id="during-the-load"></a>
 ## During the launch model's load

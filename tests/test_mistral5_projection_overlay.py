@@ -43,7 +43,14 @@ def names(server):
     for model in rows:
         status, row = boot.request(server.base, "/v1/models/" + urllib.parse.quote(model, safe=""))
         assert status == 200 and row["id"] == model, row
+        assert row.get("variant_of") == (primary if model == overlay else None), row
     return primary, overlay
+
+
+def cached_sessions(server):
+    status, metrics = boot.request(server.base, "/metrics.json")
+    assert status == 200, metrics
+    return {row["model"]: row["context_length"] for row in metrics["sessions"] if row["phase"] == "cached"}
 
 
 def main():
@@ -64,6 +71,11 @@ def main():
             with ThreadPoolExecutor(2) as pool:
                 results = [pool.submit(chat, server, model, text, True) for model in (primary, overlay)]
                 assert all(result.result() > 0 for result in results), tier
+            if tier == "ram":
+                assert cached_sessions(server) == {primary: 8192, overlay: 8192}, cached_sessions(server)
+                status, reply = boot.request(server.base, "/v1/unload-model", {"model": primary})
+                assert status == 200, reply
+                chat(server, overlay, "The parent is not loaded.")
         if tier == "ssd":
             with boot.Server("m5-projection-restart", model=pack, flags=common + flags, env=env) as server:
                 server.wait_ready()

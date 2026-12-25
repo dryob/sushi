@@ -861,9 +861,11 @@ fn mcpResolveLoadedModelHook(raw_ctx: ?*anyopaque, requested: ?[]const u8, out_i
     reg.mutex.lockUncancelable(reg.io);
     defer reg.mutex.unlock(reg.io);
     const found = findReadyModelLocked(reg, requested);
-    const e = found.entry orelse return if (requested != null) .model_not_loaded else .no_model_loaded;
-    if (e.id.len == 0 or e.id.len > out_id_buf.len) return .model_not_loaded;
-    @memcpy(out_id_buf[0..e.id.len], e.id);
+    const overlay = if (found.entry == null and requested != null) reg.overlayParentLocked(requested.?) else null;
+    const e = found.entry orelse overlay orelse return if (requested != null) .model_not_loaded else .no_model_loaded;
+    const id = if (overlay != null) requested.? else e.id;
+    if (id.len == 0 or id.len > out_id_buf.len) return .model_not_loaded;
+    @memcpy(out_id_buf[0..id.len], id);
     const max_ctx: ?u64 = if (e.config) |cfg| blk: {
         const raw_len: u64 = @intCast(bills_mlx.getEffectiveContextLength(cfg));
         const capped = if (cfg.max_kv_tokens > 0)
@@ -872,7 +874,7 @@ fn mcpResolveLoadedModelHook(raw_ctx: ?*anyopaque, requested: ?[]const u8, out_i
             raw_len;
         break :blk if (capped > 0) capped else null;
     } else null;
-    return .{ .ok = .{ .id = out_id_buf[0..e.id.len], .max_context_tokens = max_ctx } };
+    return .{ .ok = .{ .id = out_id_buf[0..id.len], .max_context_tokens = max_ctx } };
 }
 
 fn mcpBoardDefaultsHook(_: ?*anyopaque) mcp_http_server.BoardSpawnDefaults {
@@ -1576,13 +1578,9 @@ fn liveSessions(registry: *ModelRegistry, buf: *[2 * instr.MAX_SESSIONS]instr.Se
 fn routeModel(allocator: std.mem.Allocator, stream: *http_conn.Conn, registry: *ModelRegistry, requested: []const u8) !?[]const u8 {
     const home: ?[]const u8 = if (std.c.getenv("HOME")) |h| std.mem.span(h) else null;
     stream.overlay_model = null;
-    if (std.mem.endsWith(u8, requested, ModelRegistry.overlay_suffix)) {
-        registry.mutex.lockUncancelable(stream.io);
-        defer registry.mutex.unlock(stream.io);
-        if (registry.overlayParentLocked(requested)) |parent| {
-            stream.overlay_model = requested;
-            return parent.id;
-        }
+    if (registry.overlayParentId(requested)) |parent_id| {
+        stream.overlay_model = requested;
+        return parent_id;
     }
     switch (http_conn.routeRequestModel(registry, requested, home)) {
         .entry => |id| return id,
