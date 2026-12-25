@@ -428,7 +428,12 @@ pub fn publishCachedSessionsWith(
             for (hc.entries.items) |*e| {
                 if (n == cap) break :outer;
                 const len: u32 = @intCast(@min(e.tokens.len, std.math.maxInt(u32)));
-                rows[n] = .init(entry.id, .cached, len, len, 0, e.kv_bytes);
+                var name_buf: [256]u8 = undefined;
+                const name = if (e.quant_config.base_variant)
+                    std.fmt.bufPrint(&name_buf, "{s}{s}", .{ entry.id, ModelRegistry.base_suffix }) catch entry.id
+                else
+                    entry.id;
+                rows[n] = .init(name, .cached, len, len, 0, e.kv_bytes);
                 rows[n].entry_id = e.id;
                 n += 1;
             }

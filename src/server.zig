@@ -861,9 +861,11 @@ fn mcpResolveLoadedModelHook(raw_ctx: ?*anyopaque, requested: ?[]const u8, out_i
     reg.mutex.lockUncancelable(reg.io);
     defer reg.mutex.unlock(reg.io);
     const found = findReadyModelLocked(reg, requested);
-    const e = found.entry orelse return if (requested != null) .model_not_loaded else .no_model_loaded;
-    if (e.id.len == 0 or e.id.len > out_id_buf.len) return .model_not_loaded;
-    @memcpy(out_id_buf[0..e.id.len], e.id);
+    const variant = if (found.entry == null and requested != null) reg.baseParentLocked(requested.?) else null;
+    const e = found.entry orelse variant orelse return if (requested != null) .model_not_loaded else .no_model_loaded;
+    const id = if (variant != null) requested.? else e.id;
+    if (id.len == 0 or id.len > out_id_buf.len) return .model_not_loaded;
+    @memcpy(out_id_buf[0..id.len], id);
     const max_ctx: ?u64 = if (e.config) |cfg| blk: {
         const raw_len: u64 = @intCast(bills_mlx.getEffectiveContextLength(cfg));
         const capped = if (cfg.max_kv_tokens > 0)
@@ -872,7 +874,7 @@ fn mcpResolveLoadedModelHook(raw_ctx: ?*anyopaque, requested: ?[]const u8, out_i
             raw_len;
         break :blk if (capped > 0) capped else null;
     } else null;
-    return .{ .ok = .{ .id = out_id_buf[0..e.id.len], .max_context_tokens = max_ctx } };
+    return .{ .ok = .{ .id = out_id_buf[0..id.len], .max_context_tokens = max_ctx } };
 }
 
 fn mcpBoardDefaultsHook(_: ?*anyopaque) mcp_http_server.BoardSpawnDefaults {
@@ -1474,6 +1476,7 @@ pub fn handleConnection(
     } else null;
     const target_model_id = if (gemini_route) |gr| gr.model else (body_model_id orelse query_model_id orelse "");
     const requested_model_id = (try routeModel(allocator, stream, registry, target_model_id)) orelse return;
+    defer stream.variant_id = null;
     if (needs_model) if (adaptive.current) |rt| if (!rt.servesModel(requested_model_id))
         return http_conn.sendErrorResponse(allocator, stream, "503 Service Unavailable", "unavailable", "The tensor parallel group serves a different model", 503);
     // A text-gen route aimed at a KNOWN non-text model is refused before the load it would cost; the post-load
@@ -1496,6 +1499,8 @@ pub fn handleConnection(
     }
     const lm = (try holdModel(allocator, stream, scheduler, requested_model_id, status_read)) orelse return;
     defer if (status_read) scheduler.releaseStatus(lm) else scheduler.release(lm);
+    if (stream.variant_id != null and (lm.config == null or !lm.config.?.has_base_variant))
+        return http_conn.sendErrorResponse(allocator, stream, "404 Not Found", "model_not_found", "Unknown model id", 404);
     stream.served_model = if (lm.config) |cfg| stream.variant_id orelse request_policy.servedModelId(lm, cfg) else if (lm.id.len > 0) lm.id else null;
     defer stream.served_model = null;
 
@@ -1562,7 +1567,7 @@ fn liveSessions(registry: *ModelRegistry, buf: *[2 * instr.MAX_SESSIONS]instr.Se
     registry.mutex.lockUncancelable(registry.io);
     defer registry.mutex.unlock(registry.io);
     for (buf[0..n]) |*s| {
-        const entry = registry.peekLocked(s.model()) orelse continue;
+        const entry = registry.peekLocked(s.model()) orelse registry.baseParentLocked(s.model()) orelse continue;
         if (entry.state != .ready) continue;
         if (entry.config) |cfg| s.context_length = bills_mlx.getEffectiveContextLength(cfg);
     }
@@ -1573,13 +1578,9 @@ fn liveSessions(registry: *ModelRegistry, buf: *[2 * instr.MAX_SESSIONS]instr.Se
 fn routeModel(allocator: std.mem.Allocator, stream: *http_conn.Conn, registry: *ModelRegistry, requested: []const u8) !?[]const u8 {
     const home: ?[]const u8 = if (std.c.getenv("HOME")) |h| std.mem.span(h) else null;
     stream.variant_id = null;
-    if (std.mem.endsWith(u8, requested, ModelRegistry.base_suffix)) {
-        registry.mutex.lockUncancelable(stream.io);
-        defer registry.mutex.unlock(stream.io);
-        if (registry.baseParentLocked(requested)) |parent| {
-            stream.variant_id = requested;
-            return parent.id;
-        }
+    if (registry.baseParentId(requested)) |parent_id| {
+        stream.variant_id = requested;
+        return parent_id;
     }
     switch (http_conn.routeRequestModel(registry, requested, home)) {
         .entry => |id| return id,
@@ -1674,6 +1675,11 @@ fn holdTurnModel(allocator: std.mem.Allocator, stream: *http_conn.Conn, model_id
     };
     if (try refuseNonTextModel(allocator, stream, registry, id)) return null;
     const lm = (try holdModel(allocator, stream, scheduler, id, false)) orelse return null;
+    if (stream.variant_id != null and (lm.config == null or !lm.config.?.has_base_variant)) {
+        scheduler.release(lm);
+        try http_conn.sendErrorResponse(allocator, stream, "404 Not Found", "model_not_found", "Unknown model id", 404);
+        return null;
+    }
     if (textGenRejectReason(textGenTargetOf(lm))) |reason| {
         scheduler.release(lm);
         try http_conn.sendErrorResponse(allocator, stream, "400 Bad Request", "invalid_request_error", reason, 400);

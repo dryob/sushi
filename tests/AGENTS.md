@@ -271,6 +271,7 @@ CPU/GPU, no server), `live:<profile>` (attaches to a shared boot), `own <pack> �
 | `tests/test_hy4_pack_recipe.sh` | pack | Hy4-Flash STQ pack recipe end to end on the tiny BF16 source (`HY4_BF16_TINY_STQ`). |
 | `tests/test_hy4_capture_convert.sh` | pack | Hy4-Flash `kld capture --layer-major` → `bento pack --capture` calibration contract. |
 | `tests/test_step5_pack_recipe.sh` | pack | Step-5-Preview STQ pack recipe end to end on the tiny BF16 source (`STEP5_BF16_TINY_STQ`). |
+| `tests/test_mistral5_projection_variants.py` | own mistral5 ×3 | With `MISTRAL5_DUAL_TEST_PACK`, checks two IDs on one resident, RAM and SSD isolation, and same-variant SSD reuse after restart. |
 | `tests/test_mistral5_prompt_tokens.sh` | own mistral5 ×1 | `usage.prompt_tokens` over HTTP equals mistral_common's ids for the template cases (release pack or `MISTRAL5_TINY`). |
 | `tests/mimo2/test_mimo_batched_equivalence.sh` | live:exact | MiMo batched decode rows equal each slot's solo decode (strict bytes). |
 | `tests/mimo2/test_mimo_ring_reuse.sh` | live:ram | Restore past the sliding ring at the prompt-end ring checkpoint. |

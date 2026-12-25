@@ -61,6 +61,10 @@ Index: [AGENTS.md](../AGENTS.md#docs-index). Related: [server-tool-calling](serv
 
 A dual pack exposes `<id>` and `<id>-base` when ready. Use the `model` field or the corresponding Gemini model path. Both IDs use one resident, one capacity pool, shared vision and MTP weights, and separate request state. A registered ID takes precedence over a generated suffix. Load or unload the parent, not the variant. Use `--max-concurrent 2` for two simultaneous requests. A mixed forward runs contiguous groups of the same variant separately and rejoins their hidden rows in request order.
 
+`<id>-base` loads the pack on demand, as `<id>` does. Its `/v1/models` row carries `variant_of`, naming the parent, and
+the request log marks its requests `variant=base`. The two IDs share the RAM prefix cache's entry cap
+(`--max-concurrent`, default 1): clients that alternate between them need `--max-concurrent 2` or more, or the SSD tier.
+
 The pack's `params.json` declares `base_projection_bytes`, the total payload bytes in `base/consolidated.safetensors.index.json` and its indexed sidecar. The sidecar contains the original names of the differing FAST6-G1 trunk output weights and scales only. Missing entries use the parent weights. Do not reuse a cache directory across different sidecar revisions. Ordinary packs have no declaration or extra ID.
 
 <a id="during-the-load"></a>

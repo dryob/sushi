@@ -558,6 +558,14 @@ const ModelRowSnapshot = union(enum) {
         from_hf_cache: bool = false,
     };
 
+    /// The ready row of `parent` under its variant's `id`.
+    fn variantRow(arena: std.mem.Allocator, parent: Ready, id: []const u8) !ModelRowSnapshot {
+        var row = parent;
+        row.model_id = id;
+        row.streaming_part = try std.fmt.allocPrint(arena, "{s},\"variant_of\":{f}", .{ parent.streaming_part, json_text.Str{ .s = parent.model_id } });
+        return .{ .ready = row };
+    }
+
     /// Captures everything needed to render `entry` using memory only (`arena` owns every copy).
     /// Caller holds `registry.mutex`.
     fn capture(arena: std.mem.Allocator, entry: *LoadedModel) !ModelRowSnapshot {
@@ -993,11 +1001,7 @@ pub fn handleModels(allocator: std.mem.Allocator, stream: *Conn) !void {
             try snaps.append(arena, snap);
             if (snap == .ready and entry.config.?.has_base_variant) {
                 const id = try std.mem.concat(arena, u8, &.{ entry.id, @import("model_registry.zig").ModelRegistry.base_suffix });
-                if (registry.baseParentLocked(id) != null) {
-                    var alt = snap;
-                    alt.ready.model_id = id;
-                    try snaps.append(arena, alt);
-                }
+                if (registry.baseParentLocked(id) != null) try snaps.append(arena, try ModelRowSnapshot.variantRow(arena, snap.ready, id));
             }
         }
     }
@@ -1048,11 +1052,8 @@ pub fn handleModelGet(allocator: std.mem.Allocator, stream: *Conn, raw_id: []con
         if (registry.peekLocked(id)) |entry| {
             snap_opt = try ModelRowSnapshot.capture(snap_arena.allocator(), entry);
         } else if (registry.baseParentLocked(id)) |parent| {
-            var alt = try ModelRowSnapshot.capture(snap_arena.allocator(), parent);
-            if (alt == .ready) {
-                alt.ready.model_id = id;
-                snap_opt = alt;
-            }
+            const row = try ModelRowSnapshot.capture(snap_arena.allocator(), parent);
+            if (row == .ready) snap_opt = try ModelRowSnapshot.variantRow(snap_arena.allocator(), row.ready, id);
         }
     }
     if (snap_opt) |*snap| {

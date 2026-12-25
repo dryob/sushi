@@ -2251,6 +2251,23 @@ pub const ModelRegistry = struct {
         return parent;
     }
 
+    /// The id of the model whose base variant `id` names: one loaded with it, or a registered folder that ships one
+    /// and is not ready. The folder is read outside `mutex`; the load itself decides whether the variant is valid.
+    pub fn baseParentId(self: *ModelRegistry, id: []const u8) ?[]const u8 {
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        const parent_id, const index = blk: {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            if (self.baseParentLocked(id)) |parent| return parent.id;
+            if (!std.mem.endsWith(u8, id, base_suffix) or self.entries.contains(id)) return null;
+            const parent = self.peekLocked(id[0 .. id.len - base_suffix.len]) orelse return null;
+            if (parent.state == .ready) return null;
+            break :blk .{ parent.id, std.fmt.bufPrint(&buf, "{s}/base/consolidated.safetensors.index.json", .{parent.path}) catch return null };
+        };
+        std.Io.Dir.cwd().access(self.io, index, .{}) catch return null;
+        return parent_id;
+    }
+
     pub fn peekLocked(self: *ModelRegistry, id: []const u8) ?*LoadedModel {
         return self.entries.get(id);
     }

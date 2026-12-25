@@ -2396,7 +2396,8 @@ async function pollServer() {
  /* keep */ // The strip reads the shared model list; a change in what is loaded refreshes the per-model figures at once, past the
 let readySig = '';
 function syncModels() {
- modelList = modelStore.list; modelsKnown = modelStore.online === true;
+ // A projection variant shares its parent's memory and cache: counting its row would count them twice.
+ modelList = modelStore.list.filter(m => !m.variant_of); modelsKnown = modelStore.online === true;
  const readyIds = modelList.filter(m => m.state === 'ready').map(m => m.id);
  const sig = readyIds.join('\0');
  if (sig !== readySig) {
