@@ -1474,6 +1474,7 @@ pub fn handleConnection(
     } else null;
     const target_model_id = if (gemini_route) |gr| gr.model else (body_model_id orelse query_model_id orelse "");
     const requested_model_id = (try routeModel(allocator, stream, registry, target_model_id)) orelse return;
+    defer stream.overlay_model = null;
     if (needs_model) if (adaptive.current) |rt| if (!rt.servesModel(requested_model_id))
         return http_conn.sendErrorResponse(allocator, stream, "503 Service Unavailable", "unavailable", "The tensor parallel group serves a different model", 503);
     // A text-gen route aimed at a KNOWN non-text model is refused before the load it would cost; the post-load
@@ -1564,7 +1565,7 @@ fn liveSessions(registry: *ModelRegistry, buf: *[2 * instr.MAX_SESSIONS]instr.Se
     registry.mutex.lockUncancelable(registry.io);
     defer registry.mutex.unlock(registry.io);
     for (buf[0..n]) |*s| {
-        const entry = registry.peekLocked(s.model()) orelse continue;
+        const entry = registry.peekLocked(s.model()) orelse registry.overlayParentLocked(s.model()) orelse continue;
         if (entry.state != .ready) continue;
         if (entry.config) |cfg| s.context_length = bills_mlx.getEffectiveContextLength(cfg);
     }
