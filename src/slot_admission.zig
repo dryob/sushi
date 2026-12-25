@@ -94,7 +94,7 @@ pub fn noteSerial(sch: *Scheduler, slot: *Slot, why: sched_policy.BatchVerdict) 
     if (sch.metrics) |m| m.decode_serial_total[@backingInt(why)].inc();
     if (slot.isSerialReasonLogged()) return;
     slot.markSerialReasonLogged();
-    log.info("[batched] slot serial: {s} (model={s}) req={d}\n", .{ @tagName(why), slot.model.id, slot.request_id });
+    log.info("[batched] slot serial: {s} (model={s}) req={d}\n", .{ @tagName(why), slot.servedId(), slot.request_id });
 }
 
 pub fn padWasteKeepCount(group: []*Slot, gate_batch_kv_len: bool, kv_lens: *[sched_policy.MAX_BATCH_GROUP]u32) usize {
