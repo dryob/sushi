@@ -41,8 +41,8 @@ Pure policy (`src/prefix_policy.zig`) and wire format (`src/disk_format.zig`) ar
   - `v10`: `vision_key` + `media_start` media-chain identity
   - `v11`: split row segments (`grown`: `g<n>.safetensors`, `span`, `inherited`)
   - `v12`: segmented sidecars (`spec.segs` -> `p<j>.safetensors`, `qsa_history.segs` -> `q<j>.safetensors`, each recording `{bytes, hash}`)
-  - `v14`: `weight_identity` separates overlay rows and donors by loaded tensor content; older builds skip these records. Primary records keep their existing versions.
   - `v13`: SSD KV page-offload sidecars (`kvp_bytes`, `kvp_base` -> `<root>/kvp/e<id>.kvp` + `.kvi`), billed separately in `kvp_live_bytes`; base entries chained by live heirs cannot be evicted before them.
+  - `v14`: `weight_identity` separates overlay rows and donors by loaded tensor content; older builds skip these records. Primary records keep their existing versions.
 - **Safetensors encoding (`src/safetensors.zig`, `disk_format.encodeHeader`)**: single encoding for staged and synchronous writes; rejects non-UTF-8 tensor names (`DiskCacheBadTensorName`), non-plain ASCII `__metadata__`, reserved/duplicate keys, and offset overflow (`DiskCacheBadMetadata`).
 
 <a id="arch-seam"></a>
