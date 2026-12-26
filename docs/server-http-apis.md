@@ -65,7 +65,9 @@ A dual pack exposes `<id>` and `<id>-base` when ready. Use the `model` field or 
 the request log marks its requests `variant=base`. The two IDs share the RAM prefix cache's entry cap
 (`--max-concurrent`, default 1): clients that alternate between them need `--max-concurrent 2` or more, or the SSD tier.
 
-The pack's `params.json` declares `base_projection_bytes`, the total payload bytes in `base/consolidated.safetensors.index.json` and its indexed sidecar. The sidecar contains the original names of the differing FAST6-G1 trunk output weights and scales only. Missing entries use the parent weights. Do not reuse a cache directory across different sidecar revisions. Ordinary packs have no declaration or extra ID.
+The pack's `params.json` declares `base_projection_bytes`, the total payload size of the weights listed in `base/consolidated.safetensors.index.json`. The sidecar contains the original names of the differing FAST6-G1 trunk output weights and scales only. Missing entries use the parent weights. Ordinary packs have no declaration or extra ID.
+
+When attaching the SSD prefix cache, Sushi hashes the sidecar index and reads each referenced sidecar shard once. Changing the mapping or shard contents gives both IDs a new cache namespace, even when file sizes and modification times stay the same. If Sushi cannot fingerprint a declared sidecar, it disables SSD persistence for that load.
 
 <a id="during-the-load"></a>
 ## During the launch model's load
