@@ -145,6 +145,25 @@ pub const Kind = enum {
         };
     }
 };
+
+/// Only FAST6-G1 linears that write back to the trunk residual can vary.
+/// The parent schema supplies the sublayer, codec-specific kind and shape.
+pub fn isBaseProjection(name: []const u8, kind: Kind) bool {
+    const suffix: []const u8 = switch (kind) {
+        .i32 => ".weight",
+        .f32 => ".scales",
+        else => return false,
+    };
+    const layer = std.mem.cutPrefix(u8, name, "layers.") orelse return false;
+    const index, const field = std.mem.cutScalar(u8, layer, '.') orelse return false;
+    if (index.len == 0 or std.mem.findNone(u8, index, "0123456789") != null) return false;
+    const projection = std.mem.cutSuffix(u8, field, suffix) orelse return false;
+    return std.mem.eql(u8, projection, "attention.wo") or
+        std.mem.eql(u8, projection, "ffn.ffn.w2") or
+        std.mem.eql(u8, projection, "shared_experts.w2") or
+        std.mem.eql(u8, projection, "routed_expert_up_proj");
+}
+
 const Reader = struct {
     weights: *const Weights,
     stream_experts: bool = false,
@@ -230,6 +249,7 @@ const Reader = struct {
                 var alt_buf: [200]u8 = undefined;
                 const alt = try std.fmt.bufPrint(&alt_buf, "base.{s}", .{name});
                 if (self.weights.get(alt)) |v| {
+                    if (!isBaseProjection(name, kind)) return error.InvalidBaseProjections;
                     self.base_read_bytes += try @import("mistral5_store.zig").outputBytes(shape, kind);
                     break :blk v;
                 }
@@ -783,4 +803,103 @@ test "M5 hybrid probe selects PAIR1 per bank in plan and reader" {
         try expectError(error.MissingWeight, usesPair1(reader, "layers.3.", full));
         try expectError(error.MissingWeight, usesPair1(reader, "layers.4.", hybrid));
     }
+}
+
+test "mistral5 base projection manifests accept only FAST6 trunk outputs" {
+    const store = @import("mistral5_store.zig");
+    const Writer = @import("mistral5_load.zig").TestWriter;
+    const t = std.testing;
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // Cut the Nano fixture after its first DSA + MoE block.
+    var c = try Config.parseParamsJson(a, @import("mistral5_fixtures.zig").config);
+    c.n_blocks = 4;
+    c.n_sublayers = 7;
+    c.dim = 128;
+    c.hidden_dim = 128;
+    c.vocab_size = 128;
+    c.gdp.n_qk_heads = 1;
+    c.gdp.n_v_heads = 2;
+    c.n_heads = 1;
+    c.moe = .{ .num_experts = 2, .top_k = 1, .expert_hidden_dim = 128, .latent_dim = 128 };
+    c.pack = .{ .expert_format = .pair1, .embedding_codec = .fast6_g1, .output_codec = .fast6_g1 };
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var writer = Writer{ .aa = a, .pair1_meta = &.{ 1, 128, 32, 1, 128, 44 } };
+    const shard = try writer.makeShard(tmp.dir, &c, false);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "s.safetensors", .data = shard });
+    var parent = try store.Source.open(t.io, t.allocator, tmp.dir);
+    defer parent.deinit();
+    var plan = try store.Plan.init(&parent, &c, false);
+    const parent_count = plan.outputs.items.len;
+    const valid = [_][]const u8{
+        "layers.0.attention.wo.weight",      "layers.5.attention.wo.scales",
+        "layers.1.ffn.ffn.w2.scales",        "layers.1.ffn.ffn.w2.weight",
+        "layers.5.shared_experts.w2.weight", "layers.5.routed_expert_up_proj.scales",
+    };
+    const invalid = [_][]const u8{
+        "layers.5.router_biases",                  "layers.5.attention.indexer.wq_b.weight",
+        "tok_embeddings.weight",                   "output.scales",
+        "mtp_linear.weight",                       "mtp_layers.0.attention.wo.scales",
+        "layers.0.attention.in_proj.weight",       "layers.5.attention.qkv_proj.scales",
+        "layers.1.ffn.ffn.w1.scales",              "layers.5.shared_experts.w1.weight",
+        "layers.5.routed_expert_down_proj.scales",
+    };
+    var sidecar = t.tmpDir(.{});
+    defer sidecar.cleanup();
+    for (valid ++ invalid, 0..) |name, i| {
+        errdefer std.debug.print("sidecar entry {s}\n", .{name});
+        const out = for (plan.outputs.items) |item| {
+            if (std.mem.eql(u8, name, item.name)) break item;
+        } else return error.MissingWeight;
+        var side = Writer{ .aa = a };
+        _ = try side.get("", name, out.shape, out.kind);
+        const index = try std.mem.concat(a, u8, &.{ "{\"weight_map\":{", side.idx.items, "}}" });
+        try sidecar.dir.writeFile(t.io, .{ .sub_path = store.index_name, .data = index });
+        const header = try std.mem.concat(a, u8, &.{ "{", side.hdr.items, "}" });
+        const data = try a.alloc(u8, 8 + header.len + side.offset);
+        std.mem.writeInt(u64, data[0..8], header.len, .little);
+        @memcpy(data[8..][0..header.len], header);
+        @memset(data[data.len - side.offset ..], 0);
+        try sidecar.dir.writeFile(t.io, .{ .sub_path = "s.safetensors", .data = data });
+        var extra = try store.Source.open(t.io, t.allocator, sidecar.dir);
+        defer extra.deinit();
+        if (i < valid.len) {
+            try plan.addBase(&extra, side.offset);
+            try t.expectEqualStrings(try std.mem.concat(a, u8, &.{ "base.", name }), plan.outputs.getLast().name);
+            plan.outputs.shrinkRetainingCapacity(parent_count);
+        } else try expectError(error.InvalidBaseProjections, plan.addBase(&extra, side.offset));
+    }
+}
+
+test "mistral5 base projection reader shares missing entries and rejects non-output overrides" {
+    const t = std.testing;
+    var weights = Weights.init(t.allocator);
+    defer weights.map.deinit();
+    var parent: api.core_mod.Tensor = .{ .store = undefined, .offset = 0, .dtype = .float32, .ndim = 2, .shape = undefined, .strides = undefined };
+    parent.shape[0..2].* = .{ 1, 128 };
+    var alternate = parent;
+    const primary = api.core_mod.handle(&parent);
+    const base = api.core_mod.handle(&alternate);
+    const p = "layers.5.";
+    const output = "shared_experts.w2.scales";
+    const input = "shared_experts.w1.scales";
+    try weights.map.put(p ++ output, primary);
+    try weights.map.put(p ++ input, primary);
+    var reader = Reader{ .weights = &weights, .base_variant = true };
+    try t.expectEqual(primary, try reader.get(p, output, &.{ 1, 128 }, .f32));
+    try t.expectEqual(0, reader.base_read_bytes);
+    try weights.map.put("base." ++ p ++ output, base);
+    try weights.map.put("base." ++ p ++ input, base);
+    var ordinary = Reader{ .weights = &weights };
+    try t.expectEqual(primary, try ordinary.get(p, output, &.{ 1, 128 }, .f32));
+    try t.expectEqual(base, try reader.get(p, output, &.{ 1, 128 }, .f32));
+    try expectError(error.InvalidBaseProjections, reader.get(p, input, &.{ 1, 128 }, .f32));
+    // FAST8 uses the same names and can have the same scale shape.
+    parent.dtype = .float16;
+    alternate.dtype = .float16;
+    try t.expectEqual(primary, try ordinary.get(p, output, &.{ 1, 128 }, .f16));
+    try expectError(error.InvalidBaseProjections, reader.get(p, output, &.{ 1, 128 }, .f16));
+    try t.expectEqual(128 * @sizeOf(f32), reader.base_read_bytes);
 }
