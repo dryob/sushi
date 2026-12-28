@@ -3659,3 +3659,35 @@ test "ModelRegistry: markReadyLocked syncs off_ledger_resident_bytes to both ent
     try testing.expectEqual(@as(u64, 0), @atomicLoad(u64, &entry_cfg.off_ledger_resident_bytes, .acquire));
     try testing.expectEqual(@as(u64, 0), @atomicLoad(u64, &xfm.config.off_ledger_resident_bytes, .acquire));
 }
+
+test "ModelRegistry: a base projection follows its parent through load and yields to a registered ID" {
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = buf[0..try tmp.dir.realPath(io, &buf)];
+    const reg = try ModelRegistry.init(testing.allocator, io, null, 1, 0, null);
+    defer reg.deinit();
+    const parent = try reg.registerStub("pack", path, null);
+    try testing.expect(reg.baseParentId("pack-base") == null);
+    try tmp.dir.createDirPath(io, "base");
+    try tmp.dir.writeFile(io, .{ .sub_path = "base/consolidated.safetensors.index.json", .data = "{}" });
+    try testing.expectEqualStrings("pack", reg.baseParentId("pack-base").?);
+    parent.state = .loading;
+    try testing.expectEqualStrings("pack", reg.baseParentId("pack-base").?);
+
+    var config: ModelConfig = .{};
+    parent.config = &config;
+    parent.state = .ready;
+    defer {
+        parent.config = null;
+        parent.state = .unloaded;
+    }
+    try testing.expect(reg.baseParentId("pack-base") == null);
+    config.has_base_variant = true;
+    try testing.expectEqualStrings("pack", reg.baseParentId("pack-base").?);
+    try testing.expectEqual(@as(usize, 1), reg.entries.count());
+    _ = try reg.registerStub("pack-base", "/models/other", null);
+    try testing.expect(reg.baseParentId("pack-base") == null);
+    try testing.expect(reg.baseParentLocked("pack-base") == null);
+}

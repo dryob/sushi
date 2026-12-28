@@ -739,3 +739,10 @@ test "Mistral v15 sampling defaults preserve explicit settings" {
     try testing.expectEqual(@as(f32, 0), existing.gen_temperature.?);
     try testing.expectEqual(@as(f32, 0.75), existing.gen_top_p.?);
 }
+
+test "mistral5 dual pack declares the extra projection payload in params.json" {
+    const raw = try Config.parseParamsJson(testing.allocator, fixture);
+    try testing.expectEqual(0, raw.base_projection_bytes);
+    const dual = try Config.parseParamsJson(testing.allocator, "{\"base_projection_bytes\":4294967296," ++ fixture[1..]);
+    try testing.expectEqual(4294967296, dual.base_projection_bytes);
+}

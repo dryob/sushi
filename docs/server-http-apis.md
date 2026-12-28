@@ -83,6 +83,9 @@ The pack's `params.json` declares `base_projection_bytes`, the total payload byt
 - **Stream == non-stream bytes**: streams withhold only leading content whitespace (`ContentStream`), trailing whitespace until more text arrives, and partial stop-sequence/UTF-8 tails (`stop_sequences.Gate`).
 - **`reasoning_tokens`**: `completion_tokens_details.reasoning_tokens` / `output_tokens_details.reasoning_tokens` counts generated tokens backing delivered thought bodies (`think_tags.reasoningTokenCount`), never re-encoding via `tok.encode` (Chat streams include it under `stream_options.include_usage`).
 - **Stop sequences (`stop_sequences.earliest` / `Gate`)**: cuts at the earliest match (shortest on tie) ahead of reasoning/tool paths, owning UTF-8 carry. Non-stream uses `EarlyStop` to cancel within one token, quiesces the slot (`Scheduler.quiesce`), and counts only delivered tokens (`finalizeStopped`).
+- For `[stop] reason=eos`, `after` identifies the last token in the slot before text decoding. Both reply paths preserve
+  a generated JSON closing bracket, including one fused with preceding punctuation. A prompt alone leaves EOS available
+  inside an unfinished array.
 - **Declined cut calls & terminators**: generation ending mid-tool-call emits `finish_details`/`stop_details: {"type":"tool_call_cut","name":"<tool>"}` ([server-tool-calling](server-tool-calling.md#the-pipeline)). Cancelled slots report `cancelled` (Chat/Completions), `end_turn` (Anthropic), or `completed` (Responses).
 - **`stream_options.include_usage`**: emits one trailing chunk with `"choices": []` (`sendSSEUsageChunk`) carrying `usage` and server `timings`.
 - **`return_progress: true`** (streaming Chat and Completions only; 400 on Messages/Responses): emits `prompt_progress: {total, cache, processed, time_ms}` at 0%, per prefill chunk (at most every 250 ms), and 100%.

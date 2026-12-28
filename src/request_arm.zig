@@ -527,6 +527,33 @@ test "finishDetailsField: the loop cause rides beside finish_reason, and only a 
     try std.testing.expectEqualStrings("", finishDetailsField("client_disconnect", "repetition_loop"));
 }
 
+test "a zero budget closes a bracketed thought without inserting prose before the answer" {
+    const a = std.testing.allocator;
+    const arch_chat = @import("arch/chat.zig");
+    const model_type = arch_chat.modelTypeOf("mistral5") orelse return error.SkipZigTest;
+    var cc = chat_mod.ChatConfig{ .chat_template = arch_chat.pinOf(model_type).?.template, .bos_token = null, .eos_token = null, .add_bos_token = false, .allocator = a, .model_type = model_type };
+    try cc.compile();
+    defer cc.dropCompiled();
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    var tok = try byteTokenizerForTests(a, arena.allocator(), &.{ reply_tags.bracket_open, reply_tags.bracket_close });
+    defer deinitTestTokenizer(&tok);
+
+    const zero = armThinkBound(a, true, &cc, &tok, &.{}, true, 0) orelse return error.BudgetIsDeliveryCapOnly;
+    defer a.free(zero.forced);
+    try std.testing.expectEqualSlices(u32, &.{tok.specialTokenId(reply_tags.bracket_close).?}, zero.forced);
+
+    const positive = armThinkBound(a, true, &cc, &tok, &.{}, true, 64) orelse return error.BudgetIsDeliveryCapOnly;
+    defer a.free(positive.forced);
+    const text = try tok.decode(a, positive.forced);
+    defer a.free(text);
+    try std.testing.expectEqualStrings(THINK_BOUND_EARLY_STOP ++ reply_tags.bracket_close, text);
+
+    const recovery = loopCloseBound(a, true, &cc, &tok, &.{}, true) orelse return error.BudgetIsDeliveryCapOnly;
+    defer a.free(recovery.forced);
+    try std.testing.expectEqualSlices(u32, positive.forced, recovery.forced);
+}
+
 test "a budget-closed thought commits the separator its template writes before an answer" {
     const a = std.testing.allocator;
     var arena_state = std.heap.ArenaAllocator.init(a);
@@ -563,6 +590,19 @@ test "a reasoning budget closes a thought with the :opensource closer token the 
     const bridge = try tok.encode(a, think_tags.BARE_THINK_CLOSER);
     defer a.free(bridge);
     try std.testing.expectEqualSlices(u32, &.{closer_id}, bridge);
+
+    const registry = @import("module_root").arch_registry_test;
+    if (comptime !@hasField(registry.Tag, "hy4flash")) return;
+    const family = registry.Chat(.hy4flash);
+    var cc = chat_mod.ChatConfig{ .chat_template = family.release_template, .bos_token = null, .eos_token = null, .add_bos_token = false, .allocator = a, .model_type = family.model_types[0] };
+    try cc.compile();
+    defer cc.dropCompiled();
+    const bound = armThinkBound(a, true, &cc, &tok, &.{}, true, 0) orelse return error.BudgetIsDeliveryCapOnly;
+    defer a.free(bound.forced);
+    const early = try tok.encode(a, THINK_BOUND_EARLY_STOP);
+    defer a.free(early);
+    try std.testing.expectEqualSlices(u32, early, bound.forced[0..early.len]);
+    try std.testing.expectEqualSlices(u32, &.{closer_id}, bound.forced[early.len..]);
 }
 
 test "chat completions: a forced tool_choice is committed at the answer boundary on every family" {

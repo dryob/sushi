@@ -857,3 +857,26 @@ test "mistral5 catalogResidentSplit matches WeightArena plannedMappedBytes on ra
     try testing.expectEqual(16384, ragged.resident_experts.?.text);
     try testing.expectEqual(16384, ragged.resident_experts.?.vision);
 }
+
+test "mistral5 base sidecar adds only declared projections and checks the byte count" {
+    const a = testing.allocator;
+    var parent: store.Source = .{ .io = testing.io, .arena = .init(a) };
+    defer parent.deinit();
+    var sidecar: store.Source = .{ .io = testing.io, .arena = .init(a) };
+    defer sidecar.deinit();
+    var shape = [_]c_int{ 1, 2 };
+    const name = "layers.0.attention.wo.scales";
+    try sidecar.entries.put(sidecar.arena.allocator(), name, .{
+        .fd = -1,
+        .offset = 0,
+        .entry = .{ .key = name, .wire_dtype = .f32, .dtype = .float32, .shape = &shape, .offset = 0, .nbytes = 8 },
+    });
+    var plan = store.Plan{ .src = &parent };
+    try plan.outputs.append(parent.arena.allocator(), .{ .name = "norm.weight", .shape = &shape, .kind = .bf16, .size = 4 });
+    try expectError(error.InvalidBaseProjections, plan.addBase(&sidecar, 8));
+    try plan.outputs.append(parent.arena.allocator(), .{ .name = name, .shape = &shape, .kind = .f32, .size = 8 });
+    try expectError(error.InvalidBaseProjections, plan.addBase(&sidecar, 4));
+    try plan.addBase(&sidecar, 8);
+    try testing.expectEqual(3, plan.outputs.items.len);
+    try testing.expectEqualStrings("base." ++ name, plan.outputs.items[2].name);
+}

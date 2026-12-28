@@ -2320,3 +2320,24 @@ test "disk_format: sym_i8 round-trips cleanly, rejects wrong geometry, and misse
     try std.testing.expectEqual(kv_quant.KVQuantConfig.affine(8), ma.quant);
     try std.testing.expect(!std.meta.eql(ma.quant, m.quant));
 }
+
+test "manifest: base projections stay distinct in trunk and speculative cache metadata" {
+    const a = testing.allocator;
+    var out = std.ArrayList(u8).empty;
+    defer out.deinit(a);
+    for ([_]kv_quant.KVQuantConfig{ .dense, .affine(6), .symI8() }) |primary| {
+        var e = fullEntry();
+        e.quant = primary;
+        e.quant.base_variant = true;
+        e.spec_mtp.?.quant = e.quant;
+        out.clearRetainingCapacity();
+        try renderMeta(a, &out, e, 1024);
+        try expectManifestParity(out.items);
+        var m = parseManifestSlice(a, out.items) orelse return error.TestUnexpectedResult;
+        defer m.deinit();
+        try testing.expect(!std.meta.eql(primary, m.quant));
+        try testing.expectEqual(e.quant, m.quant);
+        try testing.expectEqual(e.quant, m.spec.?.mtp.?.quant);
+        try testing.expect(m.quant.validWidth(128));
+    }
+}
