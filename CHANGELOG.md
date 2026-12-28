@@ -6,6 +6,7 @@ earlier history is mlx-serve's, in that project's changelog.
 
 ## Local changes
 
+- Mistral 5 closes zero-budget thoughts without injecting a time warning that could cause JSON replies to end before the final bracket.
 - Mistral 5 dual packs serve primary and `-base` projection variants from one resident with separate prefix and generation state.
 
 ## v2.0.0-preview2 — Hy4.1-Flash STQ Architecture, 2-Segment SLRU, Live RAM/UBC Fixes & 138-Bug Hardening (2026-12-25)

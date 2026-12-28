@@ -111,12 +111,12 @@ pub fn loopCloseBound(
     return thinkBoundWithBudget(allocator, model_loaded, chat_config, tok, prompt_ids, enable_thinking, std.math.maxInt(u32), false);
 }
 
-/// What a budget-closed thought commits: the early-stop line, the closer, and the separator the template writes before
-/// an answer, so the turn reads back as the template would have written it. Null when the template writes no closer.
-fn thinkBoundForced(allocator: std.mem.Allocator, tok: *const Tokenizer, chat_config: *const chat_mod.ChatConfig, closer: u32) !?[]u32 {
+/// Commit the optional early-stop line, the closer and the template's answer separator.
+/// Null when the template writes no closer before an answer.
+fn thinkBoundForced(allocator: std.mem.Allocator, tok: *const Tokenizer, chat_config: *const chat_mod.ChatConfig, closer: u32, early_stop: []const u8) !?[]u32 {
     const sep = (try chat_mod.answerSeparator(allocator, chat_config)) orelse return null;
     defer allocator.free(sep);
-    const stop_ids = try tok.encode(allocator, THINK_BOUND_EARLY_STOP);
+    const stop_ids = try tok.encode(allocator, early_stop);
     defer allocator.free(stop_ids);
     const sep_ids = try tok.encode(allocator, sep);
     defer allocator.free(sep_ids);
@@ -148,7 +148,9 @@ fn thinkBoundWithBudget(
     if (opener == null and !opened) return null;
 
     const chat_config = chat_config_opt orelse return null;
-    const closed = thinkBoundForced(allocator, tok, chat_config, closer) catch return null;
+    // In a just-opened [THINK] block the time warning can induce EOS before the answer is complete.
+    const early_stop = if (budget == 0 and think != null and think.?.bracket) "" else THINK_BOUND_EARLY_STOP;
+    const closed = thinkBoundForced(allocator, tok, chat_config, closer, early_stop) catch return null;
     const forced = closed orelse {
         if (announce) log.info("  reasoning budget {d}: the template writes no closer before an answer, delivery cap only\n", .{budget});
         return null;
@@ -531,7 +533,6 @@ test "a budget-closed thought commits the separator its template writes before a
     defer arena_state.deinit();
     var tok = try tokenizer_mod.byteTokenizerForTests(a, arena_state.allocator(), &.{ "<think>", "</think>" });
     defer tokenizer_mod.deinitTestTokenizer(&tok);
-    const closer = atomicTokenId(a, &tok, think_tags.BARE_THINK_CLOSER).?;
     const Case = struct { tpl: ?[]const u8, sep: []const u8 };
     for ([_]Case{
         .{ .tpl = arch_fx.qwen_template, .sep = "\n\n" },
@@ -539,9 +540,9 @@ test "a budget-closed thought commits the separator its template writes before a
         var cc = chat_mod.ChatConfig{ .chat_template = c.tpl orelse continue, .bos_token = null, .eos_token = null, .add_bos_token = false, .allocator = a };
         try cc.compile();
         defer cc.dropCompiled();
-        const forced = (try thinkBoundForced(a, &tok, &cc, closer)).?;
-        defer a.free(forced);
-        const text = try tok.decode(a, forced);
+        const bound = armThinkBound(a, true, &cc, &tok, &.{}, true, 0) orelse return error.BudgetIsDeliveryCapOnly;
+        defer a.free(bound.forced);
+        const text = try tok.decode(a, bound.forced);
         defer a.free(text);
         const want = try std.mem.concat(a, u8, &.{ THINK_BOUND_EARLY_STOP, "</think>", c.sep });
         defer a.free(want);

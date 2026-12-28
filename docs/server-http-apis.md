@@ -130,7 +130,10 @@ The pack's `params.json` declares `base_projection_bytes`, the total payload byt
   | `mistral5` (Mistral 5) | `low`, `high`, `max` | `high` | `low\|high\|max` | Uncapped; `off` cannot be offered (400); no built-in folds (`medium`/`xhigh` refused unless configured with `offered: true` + valid `sends`). |
 
 - **Folds**: built-in folds serve at their target, log `[effort]`, and return `X-Sushi-Effort-Notice` + `effort_notice` (unless an operator sets `offered` explicitly on that row). Unoffered `off` refuses all disable spellings (`thinkingOffRefused`). Effort resolves statelessly per turn; `TokenizeCache` keys on both `enable_thinking` and `reasoning_effort`.
-- **Decode-time reasoning budget (`request_arm.armThinkBound`, `scheduler.thinkBoundTick`)**: precedence is explicit request budget > served effort arm cap (omitted effort takes default word's cap; `--think` > file default > built-in). At the budget, commits early-stop line + atomic closer + `chat.answerSeparator` in one forward (`commitForcedTokens`), checked on plain batched ticks too (`tests/test_reasoning_budget_stream.sh`).
+- **Decode-time reasoning budget (`request_arm.armThinkBound`, `scheduler.thinkBoundTick`)**: precedence is explicit request budget > served effort arm cap (omitted effort takes default word's cap; `--think` > file default > built-in). At the budget, commits the optional early-stop line, atomic closer and `chat.answerSeparator` in one forward (`commitForcedTokens`), checked on plain batched ticks too (`tests/test_reasoning_budget_stream.sh`).
+  - Mistral 5's built-in `low` has no cap. With `reasoning_budget_tokens: 0`, the bound keeps the pending token and closes
+    an open `[THINK]` with `[/THINK]` alone. Inserting a time warning here can induce early EOS. Positive budgets,
+    loop recovery and other tag formats retain the warning.
 - **`preserve_thinking`** (Qwen): `chat_template_kwargs.preserve_thinking` > `--preserve-thinking` > `model-settings.json` > template default.
 
 <a id="effort-tables"></a>
