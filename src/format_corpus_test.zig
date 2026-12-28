@@ -4926,6 +4926,26 @@ test "format corpus: a think tag is a special token the model wrote, never plain
 const tk_lead = tk_open[0 .. tk_open.len - "<think>".len];
 const tk_call = tk_lead ++ "<tool_call>";
 
+test "format corpus: a JSON array after a bracketed thought keeps its closing bracket only when generated" {
+    const a = testing.allocator;
+    const start = [_][]const u8{ tk_lead ++ reply_tags.bracket_open, "plan.\n", tk_lead ++ reply_tags.bracket_close, "[{\"t\":\"", "字" };
+    const Case = struct { tokens: []const []const u8, want: []const u8 };
+    for ([_]Case{
+        .{ .tokens = &(start ++ [_][]const u8{ "\"}\n", "]" }), .want = "[{\"t\":\"字\"}\n]" },
+        .{ .tokens = &(start ++ [_][]const u8{"\"}]"}), .want = "[{\"t\":\"字\"}]" },
+        .{ .tokens = &(start ++ [_][]const u8{"\"}"}), .want = "[{\"t\":\"字\"}" },
+    }) |case| {
+        const raw = try std.mem.concat(a, u8, case.tokens);
+        defer a.free(raw);
+        const whole = try wholeReply(.call_token, a, raw, false);
+        defer for (whole) |s| a.free(s);
+        const stream = try driveReplyStream(a, .{ .reading = .call_token, .prompt_opened_think = false, .enable_thinking = true }, case.tokens);
+        defer for (stream) |s| a.free(s);
+        try testing.expectEqualStrings(case.want, whole[1]);
+        try testing.expectEqualStrings(case.want, stream[1]);
+    }
+}
+
 /// A reply in a reading where think tags are tokens: what its thought and its answer deliver, on every arm.
 const StructureCell = struct {
     name: []const u8,
