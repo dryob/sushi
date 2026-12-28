@@ -6,6 +6,7 @@ earlier history is mlx-serve's, in that project's changelog.
 
 ## Local changes
 
+- Mistral 5 now closes zero-budget thoughts without injecting a time warning that could cause JSON replies to end before the final bracket.
 - Mistral 5 dual packs serve primary and `-base` projection variants from one resident with separate prefix and generation state.
 
 ## v1.11.2 — Adaptive Expert Streaming, Composable Budgets, PAIR1 Roofline & Sushi 2.0 Deprecations (2026-12-21)
