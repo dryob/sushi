@@ -326,6 +326,23 @@ pub const Plan = struct {
         return self;
     }
 
+    /// Append only the alternate linears. The normal plan owns all arrays;
+    /// both block tables borrow them. Fused inputs and expert banks stay shared.
+    pub fn addBase(self: *Plan, src: *Source, expected: u64) !void {
+        var extra: Plan = .{ .src = src };
+        var bytes: u64 = 0;
+        for (self.outputs.items) |out| {
+            if (!src.entries.contains(out.name)) continue;
+            if (out.kind != .i32 and out.kind != .f32) return error.InvalidWeightDtype;
+            _ = try extra.get("", out.name, out.shape, out.kind);
+            bytes += out.size;
+            const item = &extra.outputs.items[extra.outputs.items.len - 1];
+            item.name = try std.mem.concat(src.arena.allocator(), u8, &.{ "base.", out.name });
+        }
+        if (extra.consumed != src.entries.count() or bytes != expected) return error.InvalidBaseProjections;
+        try self.outputs.appendSlice(self.src.arena.allocator(), extra.outputs.items);
+    }
+
     pub fn residentBytes(self: *const Plan) !u64 {
         const sizes = try self.src.arena.allocator().alloc(u64, self.outputs.items.len);
         for (self.outputs.items, sizes) |out, *size| size.* = out.size;

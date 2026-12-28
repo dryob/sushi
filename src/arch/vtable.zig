@@ -175,7 +175,7 @@ pub const StateVTable = struct {
     ctx_for_slot: ?*const fn (*handles.SlotRequest) handles.CtxBox = null,
     request_of_ctx: ?*const fn (*const handles.CtxBox) ?handles.RequestRef = null,
     request_ablated: ?*const fn (*const anyopaque) bool = null,
-    stamp_request: ?*const fn (*anyopaque, ?ablation.Active, [32]u8) void = null,
+    stamp_request: ?*const fn (*anyopaque, ?ablation.Active, [32]u8, bool) void = null,
 };
 
 pub const QsaKeyAppendPlan = prefix_vtable.QsaKeyAppendPlan;

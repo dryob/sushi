@@ -164,6 +164,7 @@ pub fn parseConfig(config: *Config, _: std.json.ObjectMap, obj: std.json.ObjectM
     }
     own_c.applyRuntimeFlags(true);
     OwnConfig.set(config, own_c);
+    config.has_base_variant = c.base_projection_bytes != 0;
     config.model_type = model_types[0];
     config.serve_defaults = serveDefaults(@TypeOf(config.serve_defaults));
     config.weight_prefix = "";

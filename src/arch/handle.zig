@@ -760,8 +760,8 @@ pub fn requestAblated(request: *const ?SlotRequest) bool {
     return f(req.ptr);
 }
 
-pub fn stamp(req: *SlotRequest, active: ?ablation.Active, session: [32]u8) void {
-    if (vtable.get(req.tag).state.stamp_request) |f| f(req.ptr, active, session);
+pub fn stamp(req: *SlotRequest, active: ?ablation.Active, session: [32]u8, base_variant: bool) void {
+    if (vtable.get(req.tag).state.stamp_request) |f| f(req.ptr, active, session, base_variant);
 }
 
 // ============================================================================

@@ -39,6 +39,7 @@ pub const Verify = struct {
 };
 
 pub const Request = struct {
+    base_variant: bool = false,
     spec: Spec = .{},
     dim: u32 = 3072,
     cache: Cache = .{},

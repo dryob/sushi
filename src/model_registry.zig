@@ -2281,6 +2281,37 @@ pub const ModelRegistry = struct {
         return self.entries.get(e.id) == e;
     }
 
+    pub const base_suffix = "-base";
+
+    // A real registered ID always wins, including when that model is unloaded.
+    fn variantCandidateLocked(self: *ModelRegistry, id: []const u8) ?*LoadedModel {
+        if (!std.mem.endsWith(u8, id, base_suffix) or self.entries.contains(id)) return null;
+        return self.peekLocked(id[0 .. id.len - base_suffix.len]);
+    }
+
+    pub fn baseParentLocked(self: *ModelRegistry, id: []const u8) ?*LoadedModel {
+        const parent = self.variantCandidateLocked(id) orelse return null;
+        if (parent.state != .ready or parent.config == null or !parent.config.?.has_base_variant) return null;
+        return parent;
+    }
+
+    /// Probe a cold pack outside the lock. The loaded configuration is authoritative.
+    pub fn baseParentId(self: *ModelRegistry, id: []const u8) ?[]const u8 {
+        if (!std.mem.endsWith(u8, id, base_suffix)) return null;
+        const io = self.localIo();
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        const parent_id, const index = blk: {
+            self.mutex.lockUncancelable(io);
+            defer self.mutex.unlock(io);
+            const parent = self.variantCandidateLocked(id) orelse return null;
+            if (parent.state == .ready)
+                return if (parent.config != null and parent.config.?.has_base_variant) parent.id else null;
+            break :blk .{ parent.id, std.fmt.bufPrint(&buf, "{s}/base/consolidated.safetensors.index.json", .{parent.path}) catch return null };
+        };
+        std.Io.Dir.cwd().access(io, index, .{}) catch return null;
+        return parent_id;
+    }
+
     pub fn peekLocked(self: *ModelRegistry, id: []const u8) ?*LoadedModel {
         return self.entries.get(id);
     }

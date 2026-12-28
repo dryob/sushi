@@ -446,6 +446,14 @@ const ModelRowSnapshot = union(enum) {
         from_hf_cache: bool = false,
     };
 
+    /// The ready row of `parent` under its variant's `id`.
+    fn variantRow(arena: std.mem.Allocator, parent: Ready, id: []const u8) !ModelRowSnapshot {
+        var row = parent;
+        row.model_id = id;
+        row.streaming_part = try std.fmt.allocPrint(arena, "{s},\"variant_of\":{f}", .{ parent.streaming_part, json_text.Str{ .s = parent.model_id } });
+        return .{ .ready = row };
+    }
+
     /// Captures everything needed to render `entry` using memory only (`arena` owns every copy).
     /// Caller holds `registry.mutex`.
     fn capture(arena: std.mem.Allocator, entry: *LoadedModel) !ModelRowSnapshot {
@@ -843,7 +851,11 @@ pub fn handleModels(allocator: std.mem.Allocator, stream: *Conn) !void {
         for (ordered.items) |entry| {
             const snap = try ModelRowSnapshot.capture(arena, entry);
             if (snap == .stub) has_stub = true;
-            snaps.appendAssumeCapacity(snap);
+            try snaps.append(arena, snap);
+            if (snap == .ready and entry.config.?.has_base_variant) {
+                const id = try std.mem.concat(arena, u8, &.{ entry.id, @import("model_registry.zig").ModelRegistry.base_suffix });
+                if (registry.baseParentLocked(id) != null) try snaps.append(arena, try ModelRowSnapshot.variantRow(arena, snap.ready, id));
+            }
         }
     }
 
@@ -890,7 +902,12 @@ pub fn handleModelGet(allocator: std.mem.Allocator, stream: *Conn, raw_id: []con
     {
         registry.mutex.lockUncancelable(stream.io);
         defer registry.mutex.unlock(stream.io);
-        if (registry.peekLocked(id)) |entry| snap_opt = try ModelRowSnapshot.capture(snap_arena.allocator(), entry);
+        if (registry.peekLocked(id)) |entry| {
+            snap_opt = try ModelRowSnapshot.capture(snap_arena.allocator(), entry);
+        } else if (registry.baseParentLocked(id)) |parent| {
+            const row = try ModelRowSnapshot.capture(snap_arena.allocator(), parent);
+            if (row == .ready) snap_opt = try ModelRowSnapshot.variantRow(snap_arena.allocator(), row.ready, id);
+        }
     }
     if (snap_opt) |*snap| {
         var path_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -1800,7 +1817,7 @@ pub fn handleProps(allocator: std.mem.Allocator, stream: *Conn, lm: *LoadedModel
     const extra_json = try std.fmt.allocPrint(allocator, "{s}{s}{s}{s}{s}{s}{s},\"pack_revision\":{s}", .{ transfer_json, ngram_json, batching_json, settings_json, update_json, fallbacks_json, fast_model_json, revision_json });
     defer allocator.free(extra_json);
 
-    const body = try renderPropsBody(allocator, config, request_policy.servedModelId(lm, config), ctx_str, active_mem, peak_mem, available_mem, safe_ctx, cache_mem, processKvCacheBytes(), process, memory.json, extra_json);
+    const body = try renderPropsBody(allocator, config, stream.variant_id orelse request_policy.servedModelId(lm, config), ctx_str, active_mem, peak_mem, available_mem, safe_ctx, cache_mem, processKvCacheBytes(), process, memory.json, extra_json);
     defer allocator.free(body);
     try http_conn.sendResponse(stream, "200 OK", "application/json", body);
 }

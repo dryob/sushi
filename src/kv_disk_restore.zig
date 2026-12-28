@@ -244,7 +244,7 @@ fn validateKvTensorLayout(quant: kv_quant.KVQuantConfig, ki: usize, dtype: mlx.m
     switch (quant.scheme) {
         .off => return dtype == .bfloat16 or dtype == .float16 or dtype == .float32,
         .sym_i8 => {
-            if (!std.meta.eql(quant, kv_quant.KVQuantConfig.symI8())) return false;
+            if (!quant.validSymI8()) return false;
             if (ki < 2) {
                 if (dtype != .uint32 or width > @divTrunc(std.math.maxInt(c_int), 32)) return false;
                 const d = kv_quant.unpackedDim(width, 8);

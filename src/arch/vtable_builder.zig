@@ -270,6 +270,20 @@ fn hasDecl(comptime T: type, comptime name: []const u8) bool {
     return T != void and @hasDecl(T, name);
 }
 
+fn stampRequest(comptime ReqT: type) @FieldType(vtable.StateVTable, "stamp_request") {
+    if (!@hasField(ReqT, "ablation") and !@hasField(ReqT, "base_variant")) return null;
+    return &struct {
+        fn call(raw: *anyopaque, active: ?ablation.Active, session: [32]u8, base_variant: bool) void {
+            const r: *ReqT = @ptrCast(@alignCast(raw));
+            if (@hasField(ReqT, "ablation")) {
+                r.ablation = active;
+                r.session_tag = session;
+            }
+            if (@hasField(ReqT, "base_variant")) r.base_variant = base_variant;
+        }
+    }.call;
+}
+
 pub fn buildStateHost(comptime tag: meta.Tag, comptime Mod: type) vtable.StateVTable {
     comptime if (!@import("builtin").is_test) @compileError("vtable_builder.buildStateHost is host-test-only");
     const C = if (@hasDecl(Mod, "Ctx")) Mod.Ctx else void;
@@ -345,17 +359,7 @@ pub fn buildStateHost(comptime tag: meta.Tag, comptime Mod: type) vtable.StateVT
                 }
             }.call;
         } else null,
-        .stamp_request = if (keeps_req) blk: {
-            const ReqT = @typeInfo(@typeInfo(@FieldType(C, "request")).optional.child).pointer.child;
-            if (!@hasField(ReqT, "ablation")) break :blk null;
-            break :blk &struct {
-                fn call(raw: *anyopaque, active: ?ablation.Active, session: [32]u8) void {
-                    const r: *ReqT = @ptrCast(@alignCast(raw));
-                    r.ablation = active;
-                    r.session_tag = session;
-                }
-            }.call;
-        } else null,
+        .stamp_request = if (keeps_req) stampRequest(@typeInfo(@typeInfo(@FieldType(C, "request")).optional.child).pointer.child) else null,
     };
 }
 
@@ -566,17 +570,7 @@ pub fn buildState(comptime tag: meta.Tag, comptime Mod: type) vtable.StateVTable
                 }
             }.call;
         } else null,
-        .stamp_request = if (keeps_req) blk: {
-            const ReqT = @typeInfo(@typeInfo(@FieldType(C, "request")).optional.child).pointer.child;
-            if (!@hasField(ReqT, "ablation")) break :blk null;
-            break :blk &struct {
-                fn call(raw: *anyopaque, active: ?ablation.Active, session: [32]u8) void {
-                    const r: *ReqT = @ptrCast(@alignCast(raw));
-                    r.ablation = active;
-                    r.session_tag = session;
-                }
-            }.call;
-        } else null,
+        .stamp_request = if (keeps_req) stampRequest(@typeInfo(@typeInfo(@FieldType(C, "request")).optional.child).pointer.child) else null,
     };
 }
 

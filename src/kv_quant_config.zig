@@ -18,6 +18,9 @@ pub const Scheme = enum { off, affine, sym_i8 };
 /// Configuration for the cache's storage backend. Stored on `KVCache.config`
 /// and switched on at every read/write boundary.
 pub const KVQuantConfig = struct {
+    /// Part of cache identity, not a quantizer setting. Disk and RAM donors
+    /// compare this entire descriptor before sharing rows or checkpoints.
+    base_variant: bool = false,
     scheme: Scheme,
     /// Affine: 4, 6 or 8. Ignored when `scheme == .off`.
     bits: u8,
@@ -50,11 +53,15 @@ pub const KVQuantConfig = struct {
         return self.scheme != .off;
     }
 
+    pub fn validSymI8(self: KVQuantConfig) bool {
+        return self.scheme == .sym_i8 and self.bits == 8 and self.group_size == sym_i8_group_size;
+    }
+
     pub fn validWidth(self: KVQuantConfig, dim: c_int) bool {
         if (dim <= 0) return false;
         switch (self.scheme) {
             .off => return true,
-            .sym_i8 => if (!std.meta.eql(self, symI8())) return false,
+            .sym_i8 => if (!self.validSymI8()) return false,
             .affine => if (!supportedBits(self.bits) or
                 (self.group_size != 32 and self.group_size != 64 and self.group_size != 128)) return false,
         }

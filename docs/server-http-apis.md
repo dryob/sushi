@@ -57,6 +57,20 @@ Index: [AGENTS.md](../AGENTS.md#docs-index). Related: [server-tool-calling](serv
   - Rows expose top-level `context_length` and `max_model_len`, `bytes_on_disk` (billed `*.safetensors`, excluding SSD Engram tables), `bytes_linked` (external symlinks), `bytes_total` (all pack files up to 3 levels deep), streaming metadata (`streaming`, optional `streaming_required`, `memory_budget_gb`, `weight_budget_gb`, and legacy `ssd_budget_gb` when neither canonical budget is set on ready rows), `reasoning_efforts`, `default_reasoning_effort`, `reasoning_effort_budgets`, `reasoning_effort_values`, and `meta.{quantization,default_max_tokens,default_temperature,default_top_p,default_top_k,pack_update,loop}`. Unloaded rows list `chat` capability when `chat_template.jinja` exists or `Facts.renders_own_chat_template` is true.
   - `GET /v1/models/load-preview[?model=<id>]` runs a read-only `ModelRegistry.previewLoadLocked` dry run reporting `fits`, `already_loaded`, `cede` donors, `unload` victims, refusal `reason` (`count_cap`/`memory_cap`), `pinned` blockers, `bounds`, and `caps` (404 for unknown `model`).
 
+## Mistral 5 projection variants
+
+A dual pack exposes `<id>` and `<id>-base` when ready. Use either ID in the `model` field or the Gemini model path.
+A registered ID takes precedence over a generated suffix. Both IDs load the same parent on demand. Use the parent ID
+for explicit loads, unloads and settings. The base row in `/v1/models` names the parent in `variant_of`, and the
+request log marks base requests with `variant=base`.
+
+Both IDs share one resident, vision and MTP weights, and the slot limit. Each variant keeps its own prefix and generation
+state. A mixed forward runs contiguous groups of the same variant separately and rejoins hidden rows in request order.
+Use `--max-concurrent 2` or higher for simultaneous requests or to retain both variants in the RAM prefix cache.
+The default of one slot also allows alternating requests with the SSD tier.
+
+The pack's `params.json` declares `base_projection_bytes`, the total payload bytes in `base/consolidated.safetensors.index.json` and its indexed sidecar. The sidecar contains the original names of the differing FAST6-G1 trunk output weights and scales only. Missing entries use the parent weights. Do not reuse a cache directory across different sidecar revisions. Ordinary packs have no declaration or extra ID.
+
 <a id="during-the-load"></a>
 ## During the launch model's load
 

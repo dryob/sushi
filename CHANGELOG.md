@@ -4,6 +4,10 @@ sushi began as a fork of [mlx-serve](https://github.com/ddalcu/mlx-serve) and wa
 mlx-serve commit `ef5e667` (two commits after mlx-serve v26.9.4). This file covers sushi's own changes since then;
 earlier history is mlx-serve's, in that project's changelog.
 
+## Local changes
+
+- Mistral 5 dual packs serve primary and `-base` projection variants from one resident with separate prefix and generation state.
+
 ## v2.0.0-preview2 — Hy4.1-Flash STQ Architecture, 2-Segment SLRU, Live RAM/UBC Fixes & 138-Bug Hardening (2026-12-25)
 
 ### Highlights
