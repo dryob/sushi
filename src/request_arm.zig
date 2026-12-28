@@ -112,12 +112,12 @@ pub fn loopCloseBound(
     return thinkBoundWithBudget(allocator, model_loaded, chat_config, tok, prompt_ids, enable_thinking, std.math.maxInt(u32), false);
 }
 
-/// What a budget-closed thought commits: the early-stop line, the closer, and the separator the template writes before
-/// an answer, so the turn reads back as the template would have written it. Null when the template writes no closer.
-fn thinkBoundForced(allocator: std.mem.Allocator, tok: *const Tokenizer, chat_config: *const chat_mod.ChatConfig, closer: u32) !?[]u32 {
+/// Commit the optional early-stop line, the closer and the template's answer separator.
+/// Null when the template writes no closer before an answer.
+fn thinkBoundForced(allocator: std.mem.Allocator, tok: *const Tokenizer, chat_config: *const chat_mod.ChatConfig, closer: u32, early_stop: []const u8) !?[]u32 {
     const sep = (try chat_mod.answerSeparator(allocator, chat_config)) orelse return null;
     defer allocator.free(sep);
-    const stop_ids = try tok.encode(allocator, THINK_BOUND_EARLY_STOP);
+    const stop_ids = try tok.encode(allocator, early_stop);
     defer allocator.free(stop_ids);
     const sep_ids = try tok.encode(allocator, sep);
     defer allocator.free(sep_ids);
@@ -149,7 +149,9 @@ fn thinkBoundWithBudget(
     if (opener == null and !opened) return null;
 
     const chat_config = chat_config_opt orelse return null;
-    const closed = thinkBoundForced(allocator, tok, chat_config, closer) catch return null;
+    // In a just-opened [THINK] block the time warning can induce EOS before the answer is complete.
+    const early_stop = if (budget == 0 and think != null and think.?.bracket) "" else THINK_BOUND_EARLY_STOP;
+    const closed = thinkBoundForced(allocator, tok, chat_config, closer, early_stop) catch return null;
     const forced = closed orelse {
         if (announce) log.info("  reasoning budget {d}: the template writes no closer before an answer, delivery cap only\n", .{budget});
         return null;
@@ -526,13 +528,35 @@ test "finishDetailsField: the loop cause rides beside finish_reason, and only a 
     try std.testing.expectEqualStrings("", finishDetailsField("client_disconnect", "repetition_loop"));
 }
 
+test "a zero budget closes a bracketed thought without inserting prose before the answer" {
+    const a = std.testing.allocator;
+    const arch_chat = @import("arch/chat.zig");
+    const model_type = arch_chat.modelTypeOf("mistral5") orelse return error.SkipZigTest;
+    var cc = chat_mod.ChatConfig{ .chat_template = arch_chat.pinOf(model_type).?.template, .bos_token = null, .eos_token = null, .add_bos_token = false, .allocator = a, .model_type = model_type };
+    try cc.compile();
+    defer cc.dropCompiled();
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    var tok = try byteTokenizerForTests(a, arena.allocator(), &.{ reply_tags.bracket_open, reply_tags.bracket_close });
+    defer deinitTestTokenizer(&tok);
+
+    const zero = armThinkBound(a, true, &cc, &tok, &.{}, true, 0) orelse return error.BudgetIsDeliveryCapOnly;
+    defer a.free(zero.forced);
+    try std.testing.expectEqualSlices(u32, &.{tok.special_tokens.get(reply_tags.bracket_close).?}, zero.forced);
+
+    const positive = armThinkBound(a, true, &cc, &tok, &.{}, true, 64) orelse return error.BudgetIsDeliveryCapOnly;
+    defer a.free(positive.forced);
+    const text = try tok.decode(a, positive.forced);
+    defer a.free(text);
+    try std.testing.expectEqualStrings(THINK_BOUND_EARLY_STOP ++ reply_tags.bracket_close, text);
+}
+
 test "a budget-closed thought commits the separator its template writes before an answer" {
     const a = std.testing.allocator;
     var arena_state = std.heap.ArenaAllocator.init(a);
     defer arena_state.deinit();
     var tok = try tokenizer_mod.byteTokenizerForTests(a, arena_state.allocator(), &.{ "<think>", "</think>" });
     defer tokenizer_mod.deinitTestTokenizer(&tok);
-    const closer = atomicTokenId(a, &tok, think_tags.BARE_THINK_CLOSER).?;
     const Case = struct { tpl: ?[]const u8, sep: []const u8 };
     for ([_]Case{
         .{ .tpl = arch_fx.qwen_template, .sep = "\n\n" },
@@ -541,9 +565,9 @@ test "a budget-closed thought commits the separator its template writes before a
         var cc = chat_mod.ChatConfig{ .chat_template = c.tpl orelse continue, .bos_token = null, .eos_token = null, .add_bos_token = false, .allocator = a };
         try cc.compile();
         defer cc.dropCompiled();
-        const forced = (try thinkBoundForced(a, &tok, &cc, closer)).?;
-        defer a.free(forced);
-        const text = try tok.decode(a, forced);
+        const bound = armThinkBound(a, true, &cc, &tok, &.{}, true, 0) orelse return error.BudgetIsDeliveryCapOnly;
+        defer a.free(bound.forced);
+        const text = try tok.decode(a, bound.forced);
         defer a.free(text);
         const want = try std.mem.concat(a, u8, &.{ THINK_BOUND_EARLY_STOP, "</think>", c.sep });
         defer a.free(want);
@@ -568,12 +592,12 @@ test "a reasoning budget closes a thought with the :opensource closer token the 
     var cc = chat_mod.ChatConfig{ .chat_template = @import("hy4flash/hy4_chat.zig").release_template, .bos_token = null, .eos_token = null, .add_bos_token = false, .allocator = a, .model_type = "hy_v4_flash" };
     try cc.compile();
     defer cc.dropCompiled();
-    const forced = (try thinkBoundForced(a, &tok, &cc, closer_id)) orelse return error.BudgetIsDeliveryCapOnly;
-    defer a.free(forced);
+    const bound = armThinkBound(a, true, &cc, &tok, &.{}, true, 0) orelse return error.BudgetIsDeliveryCapOnly;
+    defer a.free(bound.forced);
     const early = try tok.encode(a, THINK_BOUND_EARLY_STOP);
     defer a.free(early);
-    try std.testing.expectEqualSlices(u32, early, forced[0..early.len]);
-    try std.testing.expectEqualSlices(u32, &.{closer_id}, forced[early.len..]);
+    try std.testing.expectEqualSlices(u32, early, bound.forced[0..early.len]);
+    try std.testing.expectEqualSlices(u32, &.{closer_id}, bound.forced[early.len..]);
 }
 
 test "chat completions: a forced tool_choice is committed at the answer boundary on every family" {
