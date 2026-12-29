@@ -790,6 +790,14 @@ pub fn modelFingerprintWithLayout(allocator: std.mem.Allocator, io: std.Io, mode
     return modelFingerprintFor(allocator, io, model_dir, layout, null);
 }
 
+fn sortNames(names: [][]const u8) void {
+    std.mem.sort([]const u8, names, {}, struct {
+        fn less(_: void, a: []const u8, b: []const u8) bool {
+            return std.mem.lessThan(u8, a, b);
+        }
+    }.less);
+}
+
 /// Hash a JSON value in canonical form (sorted object keys, normalized numbers, whitespace-independent)
 /// so formatting or key-order changes in `--config-overrides` do not orphan SSD prefix caches.
 fn hashCanonicalJsonValue(h: *std.hash.XxHash64, arena: std.mem.Allocator, val: std.json.Value) !void {
@@ -847,11 +855,7 @@ fn hashCanonicalJsonValue(h: *std.hash.XxHash64, arena: std.mem.Allocator, val: 
             var ki: usize = 0;
             var it = obj.iterator();
             while (it.next()) |entry| : (ki += 1) keys[ki] = entry.key_ptr.*;
-            std.mem.sort([]const u8, keys, {}, struct {
-                fn less(_: void, a: []const u8, b: []const u8) bool {
-                    return std.mem.lessThan(u8, a, b);
-                }
-            }.less);
+            sortNames(keys);
             const len: u64 = keys.len;
             h.update(std.mem.asBytes(&len));
             for (keys) |k| {
@@ -883,29 +887,98 @@ fn hashCanonicalConfigOverrides(h: *std.hash.XxHash64, allocator: std.mem.Alloca
     };
 }
 
+/// Follow the loader's scalar override and text_config selection. An unrelated base/ is inert.
+fn hasProjectionSidecar(a: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, config_name: ?[]const u8) !bool {
+    const TextConfig = struct { base_projection_bytes: ?u64 = null };
+    const Declaration = struct {
+        base_projection_bytes: ?u64 = null,
+        text_config: ?TextConfig = null,
+    };
+    const opts: std.json.ParseOptions = .{ .ignore_unknown_fields = true };
+    var config: Declaration = if (config_name) |name| blk: {
+        const raw = try dir.readFileAlloc(io, name, a, .limited(10 << 20));
+        break :blk try std.json.parseFromSliceLeaky(Declaration, a, raw, opts);
+    } else .{};
+    const overrides: Declaration = if (setting_source.getConfigOverrides()) |raw| blk: {
+        const doc = try std.json.parseFromSliceLeaky(std.json.Value, a, raw, .{});
+        if (doc != .object) return error.ConfigOverridesMustBeObject;
+        if (doc.object.get("text_config")) |text| {
+            if (text == .null) config.text_config = null;
+        }
+        break :blk try std.json.parseFromValueLeaky(Declaration, a, doc, opts);
+    } else .{};
+    if (config.text_config != null or overrides.text_config != null) {
+        const base: TextConfig = config.text_config orelse .{};
+        const overlay: TextConfig = overrides.text_config orelse .{};
+        return (overlay.base_projection_bytes orelse base.base_projection_bytes orelse 0) != 0;
+    }
+    return (overrides.base_projection_bytes orelse config.base_projection_bytes orelse 0) != 0;
+}
+
+/// A declared sidecar is mandatory. Never substitute a directory scan or a partial set for its index.
+fn fingerprintSidecar(h: *std.hash.XxHash64, allocator: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, config_name: ?[]const u8) !void {
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    if (!try hasProjectionSidecar(a, io, dir, config_name)) return;
+
+    const base = try dir.openDir(io, "base", .{});
+    defer base.close(io);
+    const index = "consolidated.safetensors.index.json";
+    const raw = try base.readFileAlloc(io, index, a, .limited(64 << 20));
+    const doc = try std.json.parseFromSliceLeaky(std.json.Value, a, raw, .{});
+    if (doc != .object) return error.InvalidSafetensorsIndex;
+    const map = doc.object.get("weight_map") orelse return error.InvalidSafetensorsIndex;
+    if (map != .object or map.object.count() == 0) return error.InvalidSafetensorsIndex;
+    const names = try a.alloc([]const u8, map.object.count());
+    for (map.object.values(), names) |v, *name| {
+        if (v != .string or !std.mem.endsWith(u8, v.string, ".safetensors") or
+            std.mem.indexOfAny(u8, v.string, "/\\\x00") != null) return error.InvalidShardName;
+        name.* = v.string;
+    }
+    h.update("base/" ++ index ++ "\x00");
+    try hashCanonicalJsonValue(h, a, doc);
+    sortNames(names);
+    const buf = try a.alloc(u8, 64 << 10);
+    for (names, 0..) |name, i| {
+        if (i > 0 and std.mem.eql(u8, names[i - 1], name)) continue;
+        const file = try base.openFile(io, name, .{});
+        defer file.close(io);
+        const st = try file.stat(io);
+        if (st.kind != .file or st.size == 0) return error.InvalidSidecarShard;
+        h.update(name);
+        h.update("\x00");
+        h.update(std.mem.asBytes(&st.size));
+        var offset: u64 = 0;
+        while (offset < st.size) {
+            const chunk = buf[0..@min(buf.len, st.size - offset)];
+            if (try file.readPositionalAll(io, chunk, offset) != chunk.len) return error.UnexpectedEndOfFile;
+            h.update(chunk);
+            offset += chunk.len;
+        }
+    }
+}
+
 /// `yarn_factor` is the per-model RoPE override the model's config was parsed with: stored KV is only valid under the
 /// RoPE that computed it, as with the global `--config-overrides`.
 pub fn modelFingerprintFor(allocator: std.mem.Allocator, io: std.Io, model_dir: []const u8, layout: ?[]const u8, yarn_factor: ?u8) ![]u8 {
     if (model_dir.len == 0 or !std.fs.path.isAbsolute(model_dir)) return error.BadModelDir;
     var h = std.hash.XxHash64.init(0x6b76_6361_6368_6531);
     h.update(model_dir);
-    const cfg_path = try std.fmt.allocPrint(allocator, "{s}/config.json", .{model_dir});
-    defer allocator.free(cfg_path);
-    if (std.Io.Dir.cwd().statFile(io, cfg_path, .{}) catch null) |st| {
-        h.update(std.mem.asBytes(&st.size));
-        const mt: i128 = st.mtime.nanoseconds;
-        h.update(std.mem.asBytes(&mt));
-    }
-    const params_path = try std.fmt.allocPrint(allocator, "{s}/params.json", .{model_dir});
-    defer allocator.free(params_path);
-    if (std.Io.Dir.cwd().statFile(io, params_path, .{}) catch null) |st| {
-        h.update("params.json");
-        h.update(std.mem.asBytes(&st.size));
-        const mt: i128 = st.mtime.nanoseconds;
-        h.update(std.mem.asBytes(&mt));
-    }
     var dir = try std.Io.Dir.openDirAbsolute(io, model_dir, .{ .iterate = true });
     defer dir.close(io);
+    var config_name: ?[]const u8 = null;
+    for ([_][]const u8{ "config.json", "params.json" }, 0..) |name, i| {
+        const st = dir.statFile(io, name, .{}) catch |err| switch (err) {
+            error.FileNotFound => continue,
+            else => return err,
+        };
+        if (config_name == null) config_name = name;
+        if (i != 0) h.update(name); // Only params.json carries its name in the legacy hash.
+        h.update(std.mem.asBytes(&st.size));
+        const mt: i128 = st.mtime.nanoseconds;
+        h.update(std.mem.asBytes(&mt));
+    }
     var referenced = indexShardSet(io, dir);
     defer if (referenced) |*r| freeShardSet(r);
     var names = std.ArrayList([]const u8).empty;
@@ -930,13 +1003,10 @@ pub fn modelFingerprintFor(allocator: std.mem.Allocator, io: std.Io, model_dir: 
             try names.append(allocator, owned);
         }
     }
-    std.mem.sort([]const u8, names.items, {}, struct {
-        fn less(_: void, a: []const u8, b: []const u8) bool {
-            return std.mem.lessThan(u8, a, b);
-        }
-    }.less);
+    sortNames(names.items);
     for (names.items) |name| fingerprintFile(&h, io, dir, name);
     fingerprintFile(&h, io, dir, "ngram_table.bin");
+    try fingerprintSidecar(&h, allocator, io, dir, config_name);
     if (setting_source.getConfigOverrides()) |raw| hashCanonicalConfigOverrides(&h, allocator, raw);
     if (yarn_factor) |f| h.update(&[_]u8{ 'y', f });
     if (layout) |tag| h.update(tag);
@@ -1070,6 +1140,135 @@ test "modelFingerprint: stable per path, rolls with config.json changes" {
 
     try expectError(error.BadModelDir, modelFingerprint(testing.allocator, io, ""));
     try expectError(error.BadModelDir, modelFingerprint(testing.allocator, io, "rel/path"));
+}
+
+const TestSidecar = struct {
+    const index = "base/consolidated.safetensors.index.json";
+    const weights =
+        \\{"weight_map":{"w":"b.safetensors","s":"a.safetensors","v":"b.safetensors"}}
+    ;
+
+    fn write(dir: std.Io.Dir) !void {
+        const io = testing.io;
+        try dir.writeFile(io, .{ .sub_path = "params.json", .data = "{\"base_projection_bytes\":65538}" });
+        try dir.createDir(io, "base", .default_dir);
+        try dir.writeFile(io, .{ .sub_path = index, .data = weights });
+        try dir.writeFile(io, .{ .sub_path = "base/a.safetensors", .data = "A" });
+        const payload: [65537]u8 = @splat('B');
+        try dir.writeFile(io, .{ .sub_path = "base/b.safetensors", .data = &payload });
+    }
+
+    fn fingerprint(path: []const u8) ![ns_name_len]u8 {
+        const fp = try modelFingerprintFor(testing.allocator, testing.io, path, null, null);
+        defer testing.allocator.free(fp);
+        return fp[0..ns_name_len].*;
+    }
+};
+
+test "modelFingerprint: ordinary pack keeps its exact pre-sidecar namespace" {
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [512]u8 = undefined;
+    const path = try testTmpRoot(&tmp, io, &buf);
+    try tmp.dir.writeFile(io, .{ .sub_path = "params.json", .data = "{\"dim\":128}" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "model.safetensors", .data = "parent" });
+    try tmp.dir.createDir(io, "base", .default_dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = TestSidecar.index, .data = "unrelated" });
+
+    var legacy = std.hash.XxHash64.init(0x6b76_6361_6368_6531);
+    legacy.update(path);
+    const st = try tmp.dir.statFile(io, "params.json", .{});
+    legacy.update("params.json");
+    legacy.update(std.mem.asBytes(&st.size));
+    const mt: i128 = st.mtime.nanoseconds;
+    legacy.update(std.mem.asBytes(&mt));
+    fingerprintFile(&legacy, io, tmp.dir, "model.safetensors");
+    fingerprintFile(&legacy, io, tmp.dir, "ngram_table.bin");
+    var hex: [ns_name_len]u8 = undefined;
+    const expected = try std.fmt.bufPrint(&hex, "{x:0>16}", .{legacy.final()});
+    try testing.expectEqualStrings(expected, &try TestSidecar.fingerprint(path));
+}
+
+test "modelFingerprint: dual pack hashes referenced sidecar bytes even at fixed size and mtime" {
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [512]u8 = undefined;
+    const path = try testTmpRoot(&tmp, io, &buf);
+    try TestSidecar.write(tmp.dir);
+    const before = try TestSidecar.fingerprint(path);
+    try tmp.dir.writeFile(io, .{ .sub_path = "base/unused.safetensors", .data = "unused" });
+    try testing.expectEqual(before, try TestSidecar.fingerprint(path));
+
+    const shard = try tmp.dir.openFile(io, "base/b.safetensors", .{ .mode = .read_write });
+    defer shard.close(io);
+    const st = try shard.stat(io);
+    try shard.writePositionalAll(io, "C", st.size - 1);
+    try shard.setTimestamps(io, .{ .modify_timestamp = .{ .new = st.mtime } });
+    try testing.expectEqual(st.mtime, (try shard.stat(io)).mtime);
+    const after = try TestSidecar.fingerprint(path);
+    try testing.expect(!std.mem.eql(u8, &before, &after));
+}
+
+test "modelFingerprint: dual pack index remapping with the same shards, size and mtime" {
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [512]u8 = undefined;
+    const path = try testTmpRoot(&tmp, io, &buf);
+    try TestSidecar.write(tmp.dir);
+    const before = try TestSidecar.fingerprint(path);
+    const st = try tmp.dir.statFile(io, TestSidecar.index, .{});
+    const reordered =
+        \\{"weight_map":{"s":"a.safetensors","v":"b.safetensors","w":"b.safetensors"}}
+    ;
+    try tmp.dir.writeFile(io, .{ .sub_path = TestSidecar.index, .data = reordered });
+    try testing.expectEqual(before, try TestSidecar.fingerprint(path));
+    const remapped =
+        \\{"weight_map":{"w":"a.safetensors","s":"b.safetensors","v":"b.safetensors"}}
+    ;
+    try testing.expectEqual(st.size, remapped.len);
+    try tmp.dir.writeFile(io, .{ .sub_path = TestSidecar.index, .data = remapped });
+    try tmp.dir.setTimestamps(io, TestSidecar.index, .{ .modify_timestamp = .{ .new = st.mtime } });
+    try testing.expectEqual(st.mtime, (try tmp.dir.statFile(io, TestSidecar.index, .{})).mtime);
+    const after = try TestSidecar.fingerprint(path);
+    try testing.expect(!std.mem.eql(u8, &before, &after));
+}
+
+test "modelFingerprint: dual pack refuses incomplete or invalid sidecar identity" {
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [512]u8 = undefined;
+    const path = try testTmpRoot(&tmp, io, &buf);
+    try TestSidecar.write(tmp.dir);
+    try tmp.dir.deleteFile(io, "base/a.safetensors");
+    try expectError(error.FileNotFound, TestSidecar.fingerprint(path));
+    try tmp.dir.writeFile(io, .{ .sub_path = "base/a.safetensors", .data = "" });
+    try expectError(error.InvalidSidecarShard, TestSidecar.fingerprint(path));
+    try tmp.dir.writeFile(io, .{ .sub_path = TestSidecar.index, .data = "{\"weight_map\":{\"w\":\"../x.safetensors\"}}" });
+    try expectError(error.InvalidShardName, TestSidecar.fingerprint(path));
+    try tmp.dir.writeFile(io, .{ .sub_path = TestSidecar.index, .data = "{\"weight_map\":{}}" });
+    try expectError(error.InvalidSafetensorsIndex, TestSidecar.fingerprint(path));
+    try tmp.dir.deleteFile(io, TestSidecar.index);
+    try expectError(error.FileNotFound, TestSidecar.fingerprint(path));
+}
+
+test "modelFingerprint: dual pack declaration follows the effective text config" {
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [512]u8 = undefined;
+    const path = try testTmpRoot(&tmp, io, &buf);
+    try tmp.dir.writeFile(io, .{ .sub_path = "params.json", .data = "{\"base_projection_bytes\":8}" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"text_config\":{\"base_projection_bytes\":0}}" });
+    _ = try TestSidecar.fingerprint(path);
+    defer setting_source.setConfigOverrides(null);
+    setting_source.setConfigOverrides("{\"text_config\":{\"base_projection_bytes\":8}}");
+    try expectError(error.FileNotFound, TestSidecar.fingerprint(path));
+    setting_source.setConfigOverrides("{\"text_config\":null,\"base_projection_bytes\":8}");
+    try expectError(error.FileNotFound, TestSidecar.fingerprint(path));
 }
 
 test "modelFingerprint: rolls with --config-overrides" {
