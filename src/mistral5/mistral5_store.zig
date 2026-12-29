@@ -333,7 +333,7 @@ pub const Plan = struct {
         var bytes: u64 = 0;
         for (self.outputs.items) |out| {
             if (!src.entries.contains(out.name)) continue;
-            if (out.kind != .i32 and out.kind != .f32) return error.InvalidWeightDtype;
+            if (!schema.isBaseProjection(out.name, out.kind)) return error.InvalidBaseProjections;
             _ = try extra.get("", out.name, out.shape, out.kind);
             bytes += out.size;
             const item = &extra.outputs.items[extra.outputs.items.len - 1];
